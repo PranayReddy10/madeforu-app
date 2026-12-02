@@ -436,7 +436,8 @@ function gallery_sync(mysqli $conn, array $cfg, float $budget = 15.0): array {
     if ($done) {
         // Gone from the Space → gone from the library.
         $like = gallery_like($root);
-        $s = $conn->prepare('DELETE FROM gallery_items WHERE seen_run <> ? AND okey LIKE ?');
+        // Also anything outside the library folder, should it have changed.
+        $s = $conn->prepare('DELETE FROM gallery_items WHERE seen_run <> ? OR okey NOT LIKE ?');
         $s->bind_param('is', $run, $like);
         $s->execute();
         $s->close();

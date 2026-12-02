@@ -43,8 +43,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $secret = trim((string)($_POST['spaces_secret'] ?? ''));
             if ($secret !== '') gallery_setting_set($conn, 'spaces_secret', $secret);
             // A different place in the Space is a different library.
+            // Paths in the library are relative to this folder, so what was
+            // read from the old one means nothing now: start the index again.
+            // Locked folders keep their passwords (a folder with the same
+            // name inside the new one stays locked).
             if (($_POST['old_root'] ?? '') !== spaces_clean_root((string)($_POST['spaces_root'] ?? ''))) {
+                $conn->query('DELETE FROM gallery_items');
+                $conn->query('DELETE FROM gallery_folders WHERE password_hash IS NULL');
+                $conn->query('DELETE FROM gallery_unlocks');
                 gallery_setting_set($conn, 'gallery_sync_active', '0');
+                gallery_setting_set($conn, 'gallery_sync_token', '');
                 gallery_setting_set($conn, 'gallery_synced_at', '0');
             }
             flash('Saved. Press Test connection to check the keys.');
@@ -52,7 +60,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $cfg = spaces_config($conn);
             if (!$cfg) throw new Exception('Fill in the endpoint, the Space name and both keys first.');
             $page = spaces_list($cfg, $cfg['root'], null, 5);
-            flash('Connected to ' . $cfg['bucket'] . '. ' . (count($page['items']) ? 'Files found.' : 'The Space (or this folder of it) is empty.'));
+            $where = $cfg['root'] === '' ? 'the whole Space' : 'the folder "' . rtrim($cfg['root'], '/') . '"';
+            flash('Connected to ' . $cfg['bucket'] . '. The library uses ' . $where . ': '
+                . (count($page['items']) ? 'files found.' : 'nothing in it yet (check the folder name if you expected files).'));
         } elseif ($action === 'cors') {
             $cfg = spaces_config($conn);
             if (!$cfg) throw new Exception('Save the keys first.');
@@ -184,8 +194,8 @@ function gs_size(float $b): string {
           <input type="text" name="spaces_key" value="<?= e($vals['spaces_key']) ?>" autocomplete="off" placeholder="DO00…"></div>
         <div><label>Secret key <?= $hasSecret ? '<span class="ok">(saved — leave blank to keep)</span>' : '' ?></label>
           <input type="password" name="spaces_secret" value="" autocomplete="new-password" placeholder="<?= $hasSecret ? '••••••••' : 'paste the secret' ?>"></div>
-        <div><label>Library folder in the Space <span style="color:#8a8d91">(blank = the whole Space)</span></label>
-          <input type="text" name="spaces_root" value="<?= e($vals['spaces_root']) ?>" placeholder="e.g. Team photos"></div>
+        <div><label>Library folder in the Space <span style="color:#8a8d91">(only the folder's own name, without the Space name; blank = the whole Space)</span></label>
+          <input type="text" name="spaces_root" value="<?= e($vals['spaces_root']) ?>" placeholder="e.g. friendsmedia"></div>
         <div><label>CDN address <span style="color:#8a8d91">(for reference)</span></label>
           <input type="text" name="spaces_cdn" value="<?= e($vals['spaces_cdn']) ?>"></div>
       </div>
