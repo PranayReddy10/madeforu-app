@@ -158,6 +158,31 @@ class ApiClient(private val prefs: Prefs) {
             }
         }
 
+    /**
+     * PUT a body to a pre-signed storage link (the photo library's uploads).
+     * No sign-in header: the link carries its own permission. Long write
+     * timeouts, because a video on mobile data takes minutes, not seconds.
+     */
+    suspend fun putFile(url: String, body: okhttp3.RequestBody): ApiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder().url(url).put(body).build()
+            try {
+                uploadHttp.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) ApiResult.Success(Unit)
+                    else ApiResult.Failure("storage", "The photo storage refused the file (HTTP ${response.code}).")
+                }
+            } catch (e: IOException) {
+                ApiResult.Failure(ApiResult.CODE_NETWORK, "The upload was cut off. Check the connection and try again.")
+            }
+        }
+
+    private val uploadHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .writeTimeout(2, TimeUnit.MINUTES)
+            .readTimeout(2, TimeUnit.MINUTES)
+            .build()
+    }
+
     /** Decode a successful envelope into a typed model. */
     inline fun <reified T> decode(payload: JsonObject): T = jsonParser.decodeFromJsonElement<T>(payload)
 

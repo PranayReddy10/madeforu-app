@@ -13,6 +13,9 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 class Repository(private val api: ApiClient, private val prefs: Prefs) {
 
+    /** The team photo library (gallery.php). */
+    val gallery: GalleryApi by lazy { GalleryApi(api) }
+
     // ── Session ────────────────────────────────────────────────────
 
     suspend fun login(phone: String, password: String, device: String): ApiResult<Admin> {

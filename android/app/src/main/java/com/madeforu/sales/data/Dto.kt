@@ -539,7 +539,7 @@ data class ServerInfo(
 ) {
     companion object {
         /** What this build of the app needs the server to be able to do. */
-        val NEEDED = listOf("revenue_breakdown", "expense_create", "activity_feed", "push", "expense_receipts")
+        val NEEDED = listOf("revenue_breakdown", "expense_create", "activity_feed", "push", "expense_receipts", "gallery")
     }
 
     val missing: List<String> get() = NEEDED.filter { it !in features }

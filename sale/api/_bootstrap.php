@@ -45,7 +45,7 @@ set_exception_handler(function (Throwable $t) {
 });
 
 // ── API-wide constants ─────────────────────────────────────────────
-define('API_VERSION',      '1.10.0');
+define('API_VERSION',      '1.11.0');
 
 /**
  * What this build of the API can do, for the apps to check against.
@@ -72,6 +72,7 @@ define('API_FEATURES', [
     'activity_feed',       // activity.php: what changed since a cursor, for notifications
     'push',                // push.php: real-time Firebase push registration
     'expense_receipts',    // expenses.php: line items with GST on create/update, receipt upload/view
+    'gallery',             // gallery.php: the team photo library in DigitalOcean Spaces
 ]);
 define('TOKEN_TTL_DAYS',   90);     // a partner phone stays signed in for a quarter
 define('MAX_PAGE_SIZE',    200);

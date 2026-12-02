@@ -512,3 +512,48 @@ CREATE TABLE IF NOT EXISTS `wa_recipients` (
   PRIMARY KEY (`id`),
   KEY `ix_wa_campaign` (`campaign_id`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `gallery_items` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `okey` varchar(512) NOT NULL,
+  `folder` varchar(512) NOT NULL DEFAULT '',
+  `name` varchar(255) NOT NULL,
+  `kind` varchar(8) NOT NULL,
+  `mime` varchar(100) DEFAULT NULL,
+  `size` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `taken_at` datetime NOT NULL,
+  `has_thumb` tinyint(1) NOT NULL DEFAULT 0,
+  `is_private` tinyint(1) NOT NULL DEFAULT 0,
+  `width` int(11) DEFAULT NULL,
+  `height` int(11) DEFAULT NULL,
+  `uploaded_by` int(11) DEFAULT NULL,
+  `seen_run` int(10) unsigned NOT NULL DEFAULT 0,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_gallery_okey` (`okey`),
+  KEY `idx_gallery_kind_taken` (`kind`,`taken_at`),
+  KEY `idx_gallery_folder` (`folder`(191))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `gallery_folders` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `path` varchar(512) NOT NULL,
+  `password_hash` varchar(255) DEFAULT NULL,
+  `locked_by` int(11) DEFAULT NULL,
+  `created_by` int(11) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_gallery_folder_path` (`path`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS `gallery_unlocks` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `token_id` int(11) NOT NULL,
+  `path` varchar(512) NOT NULL,
+  `expires_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_gallery_unlock_token` (`token_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
