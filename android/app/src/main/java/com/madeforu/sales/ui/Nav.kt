@@ -43,6 +43,14 @@ object Routes {
     const val WHOLESALE_BUYER = "wholesale/{id}"
     fun wholesaleBuyer(id: Int) = "wholesale/$id"
 
+    /** The team photo library: everything by day, or `folders=true` for the albums. */
+    const val GALLERY = "gallery?folders={folders}"
+    fun gallery(folders: Boolean = false) = "gallery?folders=$folders"
+
+    /** One folder of it; "" is the files not in any folder. */
+    const val GALLERY_FOLDER = "gallery/folder?path={path}"
+    fun galleryFolder(path: String) = "gallery/folder?path=" + android.net.Uri.encode(path)
+
     /** The five destinations reachable from the bottom bar. */
     val bottomBar = listOf(HOME, ORDERS, NEW_ORDER, STATS, MONEY)
 }

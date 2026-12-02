@@ -9,6 +9,7 @@ import androidx.compose.material3.ButtonDefaults
 import com.madeforu.sales.ui.theme.BrandGradient
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Sell
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -115,6 +116,7 @@ fun HomeScreen(
     onOpenExpenses: () -> Unit,
     onOpenEvents: () -> Unit,
     onOpenMovements: () -> Unit,
+    onOpenPhotos: () -> Unit,
     onOpenCatalog: () -> Unit,
     onSessionExpired: () -> Unit,
 ) {
@@ -272,6 +274,7 @@ fun HomeScreen(
                         onExpenses = onOpenExpenses,
                         onEvents = onOpenEvents,
                         onMovements = onOpenMovements,
+                        onPhotos = onOpenPhotos,
                         onCatalog = onOpenCatalog,
                         onBills = onOpenBills,
                         onSettings = onOpenSettings,
@@ -446,6 +449,7 @@ private fun QuickActions(
     onExpenses: () -> Unit,
     onEvents: () -> Unit,
     onMovements: () -> Unit,
+    onPhotos: () -> Unit,
     onCatalog: () -> Unit,
     onBills: () -> Unit,
     onSettings: () -> Unit,
@@ -461,6 +465,8 @@ private fun QuickActions(
         // The partner ledger: every credit, draw and settle-up. It was
         // only reachable from the bottom of Money.
         QuickAction("Movements", Icons.Filled.SwapHoriz, onMovements),
+        // The team's photos and videos (DigitalOcean Spaces), as a gallery.
+        QuickAction("Team photos", Icons.Filled.PhotoLibrary, onPhotos),
         QuickAction("Products & prices", Icons.Filled.Sell, onCatalog),
         QuickAction("Bill book", Icons.Filled.ReceiptLong, onBills),
         QuickAction("Settings", Icons.Filled.Settings, onSettings),

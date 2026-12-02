@@ -55,6 +55,8 @@ import com.madeforu.sales.ui.screens.CatalogScreen
 import com.madeforu.sales.ui.screens.EventsScreen
 import com.madeforu.sales.ui.screens.ExpenseDetailScreen
 import com.madeforu.sales.ui.screens.ExpensesScreen
+import com.madeforu.sales.ui.screens.GalleryFolderScreen
+import com.madeforu.sales.ui.screens.GalleryScreen
 import com.madeforu.sales.ui.screens.HomeScreen
 import com.madeforu.sales.ui.screens.LoginScreen
 import com.madeforu.sales.ui.screens.MoneyScreen
@@ -213,6 +215,7 @@ fun AppRoot(
                         onOpenWholesale = { navController.navigate(Routes.WHOLESALE) },
                         onOpenEvents = { navController.navigate(Routes.EVENTS) },
                         onOpenMovements = { navController.navigate(Routes.MOVEMENTS) },
+                        onOpenPhotos = { navController.navigate(Routes.gallery()) },
                         onOpenCatalog = { navController.navigate(Routes.CATALOG) },
                         onSessionExpired = signOut,
                     )
@@ -318,6 +321,32 @@ fun AppRoot(
                 composable(Routes.MOVEMENTS) {
                     MovementsScreen(
                         repository = repository,
+                        onBack = { navController.popBackStack() },
+                        onSessionExpired = signOut,
+                    )
+                }
+
+                composable(
+                    route = Routes.GALLERY,
+                    arguments = listOf(navArgument("folders") { type = NavType.BoolType; defaultValue = false }),
+                ) { entry ->
+                    GalleryScreen(
+                        repository = repository,
+                        startOnFolders = entry.arguments?.getBoolean("folders") ?: false,
+                        onOpenFolder = { path -> navController.navigate(Routes.galleryFolder(path)) },
+                        onBack = { navController.popBackStack() },
+                        onSessionExpired = signOut,
+                    )
+                }
+
+                composable(
+                    route = Routes.GALLERY_FOLDER,
+                    arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
+                ) { entry ->
+                    GalleryFolderScreen(
+                        repository = repository,
+                        path = entry.arguments?.getString("path").orEmpty(),
+                        onOpenFolder = { path -> navController.navigate(Routes.galleryFolder(path)) },
                         onBack = { navController.popBackStack() },
                         onSessionExpired = signOut,
                     )
