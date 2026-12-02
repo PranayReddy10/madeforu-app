@@ -24,11 +24,11 @@ const DEFAULT_API = new URL('../api/', location.href).href;
  * browser, the server or the app is the stale one. It must match the
  * CACHE name in sw.js.
  */
-const BUILD = '2026-10-15.1';
+const BUILD = '2026-12-02.1';
 
 /** What this build of the app expects the server to be able to do. */
 const NEEDS_FEATURES = ['revenue_breakdown', 'expense_create', 'activity_feed', 'push', 'expense_receipts', 'price_history',
-                        'all_channel_revenue', 'reprice_open', 'wholesale'];
+                        'all_channel_revenue', 'reprice_open', 'wholesale', 'gallery'];
 
 const store = {
   get token() { return localStorage.getItem('mfu.token') || ''; },
@@ -263,6 +263,20 @@ const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9 6.3 6.3M17.7 17.7l1.4 1.4M19.1 4.9 17.7 6.3M6.3 17.7l-1.4 1.4"/>',
   moon: '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
   auto: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" stroke="none"/>',
+  photos: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="m21 15-5-5L5 21"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+  lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
+  unlock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 7.7-1.5"/>',
+  play: '<path d="M7 4.5v15l12-7.5z" fill="currentColor"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  folderPlus: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/>',
+  more: '<circle cx="12" cy="5" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="19" r="1.3" fill="currentColor"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/>',
+  download: '<path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r=".9" fill="currentColor"/>',
+  chevL: '<path d="m15 5-7 7 7 7"/>',
+  chevR: '<path d="m9 5 7 7-7 7"/>',
   settings: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
 };
 
@@ -570,6 +584,11 @@ route('home', async () => {
         ${actionTile('bills', 'Bill book', 'bills')}
         ${actionTile('settings', 'Settings', 'settings')}
       </div>
+      <button class="card tap" data-go="photos" style="display:flex;align-items:center;gap:12px;text-align:left;width:100%;margin-top:10px">
+        <span class="tile" style="background:#F54A7722;color:#F54A77">${svg('photos', 21)}</span>
+        <span style="flex:1"><span style="display:block;font-weight:600;font-size:15px">Team photos</span>
+          <span class="muted" style="font-size:12px">Photos and videos for everyone, by folder</span></span>
+        ${svg('chevR', 18)}</button>
     </section>
 
     <section>
@@ -3087,6 +3106,613 @@ function paintNotifySettings() {
     await setupPush();
     paintNotifySettings();
   };
+}
+
+/* ── Photos ───────────────────────────────────────────────────────
+ * The team's photo library in DigitalOcean Spaces (api/gallery.php),
+ * shown like a phone's gallery: every photo and video newest first,
+ * grouped by day, or folder by folder. Files are shown through links that
+ * expire, uploaded from the phone straight into the Space (they never
+ * pass through our server), and a folder can be locked with a password.
+ */
+const gallery = { kind: '' };
+
+function galleryEnc(path) { return encodeURIComponent(path); }
+
+function gallerySize(bytes) {
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let v = bytes, i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i ? v.toFixed(1) : String(Math.round(v))) + ' ' + u[i];
+}
+
+/** "Today", "Yesterday", "Mon, 30 Nov" or "Sat, 14 Mar 2025". */
+function galleryDay(stamp) {
+  const d = new Date(String(stamp).replace(' ', 'T'));
+  if (isNaN(d)) return '';
+  const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((start(new Date()) - start(d)) / 86400000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  const opts = { weekday: 'short', day: 'numeric', month: 'short' };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+  return d.toLocaleDateString('en-IN', opts);
+}
+
+/**
+ * Before the first screen: is the library set up, and has it ever been
+ * read? Reading a big Space takes a few rounds, shown as it goes.
+ * Returns false when there is nothing to show yet.
+ */
+async function galleryReady(box) {
+  const s = await api('gallery.php', 'status');
+  if (!s.ready) {
+    box.innerHTML = `<div class="card center" style="padding:28px 18px">
+      <div style="font-size:34px">${svg('photos', 40)}</div>
+      <p style="font-weight:600;margin-top:8px">The photo library is not set up yet</p>
+      <p class="muted" style="margin-top:4px">On the website open <b>Photo library</b> and enter the DigitalOcean Spaces keys.</p></div>`;
+    return false;
+  }
+  if (!s.synced_at) {
+    let total = 0;
+    for (let round = 0; round < 200; round++) {
+      box.innerHTML = `${spinner()}<p class="muted center">Reading the library for the first time…${total ? ' ' + total + ' files so far' : ''}</p>`;
+      const r = await api('gallery.php', 'sync', { body: {} });
+      total = r.total || total;
+      if (r.done) break;
+    }
+  }
+  return true;
+}
+
+function galleryTabs(current) {
+  return `<div class="gtabs">
+    <button data-go="photos" aria-pressed="${current === 'all'}">Photos</button>
+    <button data-go="photos/folders" aria-pressed="${current === 'folders'}">Folders</button></div>`;
+}
+
+route('photos', async (view) => {
+  const folders = view === 'folders';
+  setHtml(`<div class="screen">
+    <div class="head"><h1>Photos</h1>
+      <button class="iconbtn" id="gAdd" aria-label="Add photos and videos">${svg('upload', 19)}</button></div>
+    ${galleryTabs(folders ? 'folders' : 'all')}
+    ${folders ? '' : '<div class="chips" id="gkind" style="margin-bottom:10px"></div>'}
+    <div id="gbody">${spinner()}</div></div>`);
+  const box = document.getElementById('gbody');
+  if (!(await galleryReady(box))) return;
+
+  if (folders) {
+    const f = await api('gallery.php', 'folder', { params: { path: '' } });
+    document.getElementById('gAdd').onclick = () => galleryPickUploads('', () => routes.photos('folders'));
+    const loose = f.items.length
+      ? `<button class="album" data-go="album/">
+          <div class="cover">${f.items[0].thumb ? `<img loading="lazy" src="${esc(f.items[0].thumb)}" alt="">` : svg('photos', 34)}</div>
+          <div class="t">Not in a folder</div><div class="s">${f.items.length}${f.next ? '+' : ''} items</div></button>`
+      : '';
+    box.innerHTML = `<div class="albums">${f.folders.map(galleryAlbum).join('')}${loose}
+      <button class="album" id="gNewFolder"><div class="cover" style="border:2px dashed var(--line);box-shadow:none;background:transparent">
+        ${svg('plus', 30)}</div><div class="t">New folder</div><div class="s">&nbsp;</div></button></div>`;
+    document.getElementById('gNewFolder').onclick = () => galleryNewFolder('', (p) => go('album/' + galleryEnc(p)));
+    return;
+  }
+
+  chipRow('gkind', [['', 'All'], ['image', 'Photos'], ['video', 'Videos']], gallery.kind,
+    (v) => { gallery.kind = v; routes.photos(); });
+  // Uploads from the All view go into "Not in a folder": the top of the library.
+  document.getElementById('gAdd').onclick = () => galleryPickUploads('', () => routes.photos());
+  galleryGrid(box, (after) => api('gallery.php', 'items', { params: { kind: gallery.kind, after } }),
+    { empty: 'No photos or videos yet. Tap the upload button to add some.', onChange: () => routes.photos() });
+});
+
+function galleryAlbum(f) {
+  const count = f.photos == null ? 'Locked'
+    : [f.photos ? f.photos + (f.photos === 1 ? ' photo' : ' photos') : '',
+       f.videos ? f.videos + (f.videos === 1 ? ' video' : ' videos') : ''].filter(Boolean).join(' · ') || 'Empty';
+  const cover = f.locked && !f.open
+    ? `<div class="cover locked">${svg('lock', 34)}</div>`
+    : `<div class="cover">${f.cover ? `<img loading="lazy" src="${esc(f.cover)}" alt="">` : svg(f.cover_kind === 'video' ? 'play' : 'folder', 34)}
+        ${f.locked ? `<span class="lockmark">${svg('unlock', 14)}</span>` : ''}</div>`;
+  return `<button class="album" data-go="album/${galleryEnc(f.path)}">${cover}
+    <div class="t">${esc(f.name)}</div><div class="s">${esc(count)}</div></button>`;
+}
+
+/**
+ * A photo grid that loads itself page by page as it scrolls, with a day
+ * heading wherever the date changes. Returns its list, which the viewer
+ * swipes through.
+ */
+function galleryGrid(box, load, { empty = 'Nothing here yet.', onChange = null } = {}) {
+  const state = { items: [], next: '', done: false, busy: false, day: null, grid: null };
+  box.innerHTML = '';
+  const sentinel = document.createElement('div');
+  sentinel.style.height = '1px';
+  box.appendChild(sentinel);
+
+  const add = (items) => {
+    items.forEach((it) => {
+      const index = state.items.length;
+      state.items.push(it);
+      const day = galleryDay(it.taken_at);
+      if (day !== state.day || !state.grid) {
+        state.day = day;
+        const h = document.createElement('div');
+        h.className = 'gday';
+        h.textContent = day;
+        state.grid = document.createElement('div');
+        state.grid.className = 'ggrid';
+        box.insertBefore(h, sentinel);
+        box.insertBefore(state.grid, sentinel);
+      }
+      const cell = document.createElement('button');
+      cell.className = 'gcell';
+      cell.setAttribute('aria-label', it.name);
+      cell.innerHTML = (it.thumb
+        ? `<img loading="lazy" decoding="async" src="${esc(it.thumb)}" alt="">`
+        : `<span class="gph">${svg(it.kind === 'video' ? 'play' : 'photos', 28)}</span>`)
+        + (it.kind === 'video' ? `<span class="gvid">${svg('play', 12)}</span>` : '');
+      const img = cell.querySelector('img');
+      if (img) img.onerror = () => { img.remove(); cell.insertAdjacentHTML('afterbegin', `<span class="gph">${svg('photos', 28)}</span>`); };
+      cell.onclick = () => galleryViewer(state.items, index, onChange);
+      state.grid.appendChild(cell);
+    });
+  };
+
+  const more = async () => {
+    if (state.busy || state.done) return;
+    state.busy = true;
+    try {
+      const page = await load(state.next);
+      add(page.items);
+      state.next = page.next || '';
+      state.done = !page.next;
+      if (!state.items.length && empty) box.insertAdjacentHTML('afterbegin', `<p class="muted center" style="padding:30px 10px">${esc(empty)}</p>`);
+    } catch (e) {
+      state.done = true;
+      if (e.code === 'locked') { box.insertAdjacentHTML('afterbegin', errorBox(e.message)); return; }
+      box.insertAdjacentHTML('beforeend', errorBox(e.message || 'Could not load the photos.'));
+    } finally {
+      state.busy = false;
+    }
+    // Still on screen with more to come (a short page, a tall screen): keep going.
+    const r = sentinel.getBoundingClientRect();
+    if (!state.done && r.top < window.innerHeight + 800) more();
+  };
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver((e) => { if (e[0].isIntersecting) more(); }, { rootMargin: '800px' }).observe(sentinel);
+  }
+  more();
+  return state;
+}
+
+/* ── A folder ─────────────────────────────────────────────────── */
+
+route('album', async (enc) => {
+  const path = decodeURIComponent(enc || '');
+  const name = path ? path.replace(/\/$/, '').split('/').pop() : 'Not in a folder';
+  setHtml(`<div class="screen">
+    <div class="head"><button class="back" onclick="history.back()">‹</button>
+      <h1 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(name)}</h1>
+      <button class="iconbtn" id="gAdd" aria-label="Add photos and videos">${svg('upload', 19)}</button>
+      <button class="iconbtn" id="gMore" aria-label="More">${svg('more', 19)}</button></div>
+    <div id="gbody">${spinner()}</div></div>`);
+  const box = document.getElementById('gbody');
+  if (!(await galleryReady(box))) return;
+
+  let f;
+  try {
+    f = await api('gallery.php', 'folder', { params: { path } });
+  } catch (e) {
+    if (e.code !== 'locked') throw e;
+    box.innerHTML = `<div class="card center" style="padding:30px 18px;margin-top:10px">
+      <div style="color:var(--rose)">${svg('lock', 44)}</div>
+      <p style="font-weight:600;margin-top:10px">${esc(e.message)}</p>
+      <button class="btn" id="gOpen" style="margin-top:16px">Enter password</button></div>`;
+    document.getElementById('gOpen').onclick = () => galleryUnlock(path || '', () => routes.album(enc));
+    document.getElementById('gAdd').hidden = true;
+    document.getElementById('gMore').hidden = true;
+    galleryUnlock(path, () => routes.album(enc));
+    return;
+  }
+
+  const reload = () => routes.album(enc);
+  document.getElementById('gAdd').onclick = () => galleryPickUploads(path, reload);
+  document.getElementById('gMore').onclick = () => galleryFolderMenu(f, reload);
+  const crumbs = f.crumbs.length > 1
+    ? `<div class="crumbs"><a href="#photos/folders">Photos</a> › ${f.crumbs.map((c) =>
+        `<a href="#album/${galleryEnc(c.path)}">${esc(c.name)}</a>`).join(' › ')}</div>`
+    : '';
+  box.innerHTML = `${crumbs}
+    ${f.locked ? `<div class="install" style="margin:0 0 12px;display:flex;gap:10px;align-items:center">${svg('unlock', 18)}
+      <span style="flex:1">Locked folder, open on this phone for now.</span>
+      <button class="btn small ghost" id="gRelock">Lock now</button></div>` : ''}
+    ${f.folders.length ? `<div class="albums" style="margin-bottom:6px">${f.folders.map(galleryAlbum).join('')}</div>` : ''}
+    <div id="ggridbox"></div>`;
+  const relock = document.getElementById('gRelock');
+  if (relock) relock.onclick = async () => { await api('gallery.php', 'relock', { body: { path } }); toast('Locked again on this phone.'); go('photos/folders'); };
+
+  const first = { items: f.items, next: f.next };
+  galleryGrid(document.getElementById('ggridbox'),
+    (after) => after ? api('gallery.php', 'items', { params: { path, after } }) : Promise.resolve(first),
+    { empty: f.folders.length ? '' : 'This folder is empty. Tap the upload button to add photos and videos.', onChange: reload });
+});
+
+function galleryMenu(entries) {
+  const m = document.createElement('div');
+  m.className = 'menu';
+  m.innerHTML = `<div class="list">${entries.map((e, i) =>
+    `<button data-i="${i}" class="${e.danger ? 'danger' : ''}">${svg(e.icon, 18)}<span>${esc(e.label)}</span></button>`).join('')}</div>`;
+  m.addEventListener('click', (ev) => {
+    const b = ev.target.closest('button[data-i]');
+    m.remove();
+    if (b) entries[+b.dataset.i].run();
+  });
+  document.body.appendChild(m);
+}
+
+function galleryFolderMenu(f, reload) {
+  const path = f.path;
+  const entries = [
+    { icon: 'upload', label: 'Add photos & videos', run: () => galleryPickUploads(path, reload) },
+    { icon: 'folderPlus', label: 'New folder inside', run: () => galleryNewFolder(path, (p) => go('album/' + galleryEnc(p))) },
+  ];
+  if (path) {
+    if (!f.locked) {
+      entries.push({ icon: 'lock', label: 'Lock with a password', run: () => galleryLock(path, reload) });
+    } else {
+      entries.push({ icon: 'lock', label: 'Lock now on this phone', run: async () => {
+        await api('gallery.php', 'relock', { body: { path } }); toast('Locked again on this phone.'); go('photos/folders'); } });
+      entries.push({ icon: 'settings', label: 'Change password', run: () => galleryChangePassword(path) });
+      entries.push({ icon: 'unlock', label: 'Remove the lock', run: () => galleryRemoveLock(path, reload) });
+    }
+    if (!f.items.length && !f.folders.length) {
+      entries.push({ icon: 'trash', label: 'Delete this folder', danger: true, run: async () => {
+        if (!confirm('Delete the empty folder "' + f.name + '"?')) return;
+        try { toast((await api('gallery.php', 'delete_folder', { body: { path } })).message); history.back(); }
+        catch (e) { toast(e.message); }
+      } });
+    }
+  }
+  galleryMenu(entries);
+}
+
+function galleryPasswordSheet(title, intro, fields, button, submit) {
+  const s = openSheet(title, `<p class="muted">${esc(intro)}</p>
+    ${fields.map((f) => `<label class="field"><span>${esc(f.label)}</span>
+      <input type="password" id="${f.id}" autocomplete="off" enterkeyhint="go"></label>`).join('')}
+    <div class="error" id="gpwErr" hidden></div>
+    <button class="btn" id="gpwGo" style="margin-top:16px">${esc(button)}</button>`);
+  const err = s.panel.querySelector('#gpwErr');
+  const btn = s.panel.querySelector('#gpwGo');
+  const run = async () => {
+    const vals = Object.fromEntries(fields.map((f) => [f.id, s.panel.querySelector('#' + f.id).value]));
+    btn.disabled = true; err.hidden = true;
+    try { await submit(vals, s); }
+    catch (e) { err.textContent = e.message; err.hidden = false; }
+    finally { btn.disabled = false; }
+  };
+  btn.onclick = run;
+  s.panel.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); }));
+  setTimeout(() => s.panel.querySelector('input').focus(), 60);
+  return s;
+}
+
+function galleryUnlock(path, then) {
+  galleryPasswordSheet('Locked folder', 'Enter the password for "' + path.replace(/\/$/, '') + '". It stays open on this phone for 30 minutes.',
+    [{ id: 'gpw', label: 'Password' }], 'Open folder', async (v, s) => {
+      await api('gallery.php', 'unlock', { body: { path, password: v.gpw } });
+      s.close();
+      then();
+    });
+}
+
+function galleryLock(path, then) {
+  galleryPasswordSheet('Lock this folder', 'Everyone will need this password to open "' + path.replace(/\/$/, '') + '". Its photos also stop showing under All photos.',
+    [{ id: 'gp1', label: 'New password' }, { id: 'gp2', label: 'Type it again' }], 'Lock folder', async (v, s) => {
+      if (v.gp1 !== v.gp2) throw new Error('The two passwords are not the same.');
+      await api('gallery.php', 'lock', { body: { path, password: v.gp1 } });
+      s.close();
+      toast('Folder locked. Making its files private…');
+      // Files that were already in the Space may be public; make them private too.
+      for (let i = 0; i < 100; i++) {
+        const r = await api('gallery.php', 'secure', { body: { path } });
+        if (!r.remaining) break;
+      }
+      toast('Folder locked.');
+      then();
+    });
+}
+
+function galleryChangePassword(path) {
+  galleryPasswordSheet('Change password', 'Everyone who has the folder open will need the new password.',
+    [{ id: 'gold', label: 'Current password' }, { id: 'gn1', label: 'New password' }, { id: 'gn2', label: 'Type the new one again' }],
+    'Change password', async (v, s) => {
+      if (v.gn1 !== v.gn2) throw new Error('The two new passwords are not the same.');
+      toast((await api('gallery.php', 'change_password', { body: { path, password: v.gold, new_password: v.gn1 } })).message);
+      s.close();
+      go('photos/folders');
+    });
+}
+
+function galleryRemoveLock(path, then) {
+  galleryPasswordSheet('Remove the lock', 'Anyone in the team will be able to open this folder again.',
+    [{ id: 'gold', label: 'Current password' }], 'Remove lock', async (v, s) => {
+      toast((await api('gallery.php', 'remove_lock', { body: { path, password: v.gold } })).message);
+      s.close();
+      then();
+    });
+}
+
+function galleryNewFolder(parent, then) {
+  const s = openSheet('New folder', `<label class="field"><span>Folder name</span>
+      <input id="gfName" maxlength="80" placeholder="e.g. Diwali stall 2026" enterkeyhint="done"></label>
+    ${parent ? `<p class="muted" style="margin-top:6px">Inside ${esc(parent.replace(/\/$/, ''))}</p>` : ''}
+    <div class="error" id="gfErr" hidden></div>
+    <button class="btn" id="gfGo" style="margin-top:16px">Create folder</button>`);
+  const go2 = async () => {
+    const name = s.panel.querySelector('#gfName').value.trim();
+    const err = s.panel.querySelector('#gfErr');
+    if (!name) { err.textContent = 'Give the folder a name.'; err.hidden = false; return; }
+    try {
+      const r = await api('gallery.php', 'create_folder', { body: { parent, name } });
+      s.close();
+      toast(r.message);
+      then(r.path);
+    } catch (e) { err.textContent = e.message; err.hidden = false; }
+  };
+  s.panel.querySelector('#gfGo').onclick = go2;
+  s.panel.querySelector('#gfName').addEventListener('keydown', (e) => { if (e.key === 'Enter') go2(); });
+  setTimeout(() => s.panel.querySelector('#gfName').focus(), 60);
+}
+
+/* ── Uploading ────────────────────────────────────────────────── */
+
+function galleryPickUploads(folder, then) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.multiple = true;
+  input.accept = 'image/*,video/*';
+  input.onchange = () => { if (input.files.length) galleryUpload(folder, [...input.files], then); };
+  input.click();
+}
+
+/** A small JPEG of a photo or of a video's first second, and the full size. */
+async function galleryThumb(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    let source, w, h;
+    if (file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|3gp)$/i.test(file.name)) {
+      const v = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('slow')), 10000);
+        v.onloadeddata = () => { v.currentTime = Math.min(1, (v.duration || 2) / 3); };
+        v.onseeked = () => { clearTimeout(t); resolve(); };
+        v.onerror = () => { clearTimeout(t); reject(new Error('unreadable')); };
+      });
+      source = v; w = v.videoWidth; h = v.videoHeight;
+    } else {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () => reject(new Error('unreadable'));
+        i.src = url;
+      });
+      source = img; w = img.naturalWidth; h = img.naturalHeight;
+    }
+    if (!w || !h) return null;
+    const scale = Math.min(1, 480 / Math.max(w, h));
+    const c = document.createElement('canvas');
+    c.width = Math.round(w * scale);
+    c.height = Math.round(h * scale);
+    c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+    const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/jpeg', 0.8));
+    return blob ? { blob, w, h } : null;
+  } catch (e) {
+    return null;   // HEIC in most browsers, an odd codec: the file still uploads, just without a preview
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** PUT straight into the Space, with progress. fetch() cannot report upload progress. */
+function galleryPut(url, blob, type, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', url);
+    if (type) x.setRequestHeader('Content-Type', type);
+    x.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    x.onload = () => (x.status >= 200 && x.status < 300) ? resolve()
+      : reject(new Error('The storage refused the file (HTTP ' + x.status + ').'));
+    x.onerror = () => reject(new Error('Could not reach the photo storage. Check the signal; if it keeps happening, '
+      + 'on the website open Photo library and press "Allow uploads".'));
+    x.send(blob);
+  });
+}
+
+function galleryUpload(folder, files, then) {
+  const where = folder ? folder.replace(/\/$/, '').split('/').pop() : 'Photos';
+  const s = openSheet('Adding to ' + where, `<div class="card uploads" id="upList">
+      ${files.map((f, i) => `<div class="row" id="up${i}"><div class="grow">
+        <div class="t">${esc(f.name)}</div><div class="s" data-s>${gallerySize(f.size)} · waiting</div>
+        <div class="bar"><div data-b></div></div></div></div>`).join('')}</div>
+    <p class="muted" id="upSum" style="margin-top:10px">Keep this screen open until every file is added.</p>
+    <button class="btn" id="upDone" style="margin-top:12px" disabled>Uploading…</button>`);
+  let added = 0, failed = 0, next = 0;
+  const set = (i, text, pct, bad) => {
+    const row = s.panel.querySelector('#up' + i);
+    if (!row) return;
+    const st = row.querySelector('[data-s]');
+    st.textContent = text;
+    st.style.color = bad ? 'var(--negative)' : '';
+    if (pct != null) row.querySelector('[data-b]').style.width = Math.round(pct * 100) + '%';
+  };
+  const one = async (i) => {
+    const f = files[i];
+    const type = f.type || '';
+    try {
+      set(i, 'Preparing…', 0);
+      const thumb = await galleryThumb(f);
+      const r = await api('gallery.php', 'upload_url', { body: { folder, name: f.name, type, size: f.size } });
+      await galleryPut(r.put_url, f, type || 'application/octet-stream',
+        (p) => set(i, gallerySize(f.size) + ' · ' + Math.round(p * 100) + '%', p));
+      let hasThumb = false;
+      if (thumb) {
+        try { await galleryPut(r.thumb_put_url, thumb.blob, 'image/jpeg'); hasThumb = true; } catch (e) { /* the file is in; only the preview is missing */ }
+      }
+      await api('gallery.php', 'added', { body: {
+        key: r.key, thumb: hasThumb, taken_at: f.lastModified || 0,
+        width: thumb ? thumb.w : 0, height: thumb ? thumb.h : 0 } });
+      added++;
+      set(i, 'Added ✓', 1);
+    } catch (e) {
+      failed++;
+      set(i, e.message || 'Not added.', null, true);
+    }
+  };
+  // Two at a time: quicker than one, and a phone on mobile data is not swamped.
+  const worker = async () => { while (next < files.length) await one(next++); };
+  Promise.all([worker(), worker()]).then(() => {
+    s.panel.querySelector('#upSum').textContent = added + ' added' + (failed ? ', ' + failed + ' not added' : '') + '.';
+    // Refresh the folder once the summary is put away. Refreshing straight
+    // away would re-render the screen, and that takes every sheet with it.
+    let refreshed = false;
+    const refresh = () => { if (added && !refreshed) { refreshed = true; then(); } };
+    if (!document.body.contains(s.wrap)) { refresh(); return; }   // closed while uploading
+    const done = s.panel.querySelector('#upDone');
+    done.disabled = false;
+    done.textContent = 'Done';
+    done.onclick = () => { s.close(); refresh(); };
+    s.wrap.querySelector('[data-close]').addEventListener('click', refresh);
+    s.wrap.addEventListener('click', (e) => { if (e.target === s.wrap) refresh(); });
+  });
+}
+
+/* ── The viewer ───────────────────────────────────────────────── */
+
+/**
+ * Full screen and black, as a phone shows a photo: swipe or use the
+ * arrows to move, tap to hide the bars, Back closes it. Videos play here.
+ */
+function galleryViewer(items, start, onChange) {
+  let i = start;
+  let changed = false;
+  const v = document.createElement('div');
+  v.className = 'viewer';
+  v.innerHTML = `<div class="vtop"><button class="vbtn" data-x aria-label="Close">${svg('close', 20)}</button>
+      <div class="grow"><div class="t"></div><div class="s"></div></div>
+      <span class="s" data-n style="opacity:.75;font-size:12px"></span></div>
+    <div class="stage"></div>
+    <button class="vbtn nav prev" aria-label="Previous">${svg('chevL', 22)}</button>
+    <button class="vbtn nav next" aria-label="Next">${svg('chevR', 22)}</button>
+    <div class="vbottom">
+      <button class="vact" data-share>${svg('share', 22)}<span>Share</span></button>
+      <button class="vact" data-dl>${svg('download', 22)}<span>Download</span></button>
+      <button class="vact" data-info>${svg('info', 22)}<span>Details</span></button>
+      <button class="vact" data-del>${svg('trash', 22)}<span>Delete</span></button></div>`;
+  document.body.appendChild(v);
+  const stage = v.querySelector('.stage');
+
+  const show = () => {
+    const it = items[i];
+    v.querySelector('.t').textContent = it.name;
+    v.querySelector('.vtop .grow .s').textContent = galleryDay(it.taken_at) + ' · '
+      + String(it.taken_at).slice(11, 16) + (it.by ? ' · ' + it.by : '');
+    v.querySelector('[data-n]').textContent = (i + 1) + ' / ' + items.length;
+    v.querySelector('.prev').style.visibility = i > 0 ? '' : 'hidden';
+    v.querySelector('.next').style.visibility = i < items.length - 1 ? '' : 'hidden';
+    if (it.kind === 'video') {
+      stage.innerHTML = `<video src="${esc(it.url)}" controls autoplay playsinline preload="metadata"
+        ${it.thumb ? `poster="${esc(it.thumb)}"` : ''}></video>`;
+    } else {
+      // The small preview at once, the full photo as soon as it arrives.
+      stage.innerHTML = `<img src="${esc(it.thumb || it.url)}" alt="${esc(it.name)}">`;
+      if (it.thumb && it.thumb !== it.url) {
+        const full = new Image();
+        full.onload = () => { const img = stage.querySelector('img'); if (img && items[i] === it) img.src = it.url; };
+        full.src = it.url;
+      }
+    }
+  };
+  const move = (d) => {
+    if (i + d < 0 || i + d >= items.length) return;
+    i += d;
+    show();
+  };
+
+  let closed = false;
+  const remove = () => {
+    if (closed) return;
+    closed = true;
+    v.remove();
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('popstate', onPop);
+    if (changed && onChange) onChange();
+  };
+  const onPop = () => remove();
+  // The phone's Back button closes the photo, not the folder behind it.
+  history.pushState({ viewer: 1 }, '');
+  window.addEventListener('popstate', onPop);
+  const close = () => { if (!closed) history.back(); };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowLeft') move(-1);
+    else if (e.key === 'ArrowRight') move(1);
+  };
+  document.addEventListener('keydown', onKey);
+
+  v.querySelector('[data-x]').onclick = close;
+  v.querySelector('.prev').onclick = () => move(-1);
+  v.querySelector('.next').onclick = () => move(1);
+
+  let x0 = null, y0 = 0, t0 = 0;
+  stage.addEventListener('touchstart', (e) => { if (e.touches.length === 1) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); } }, { passive: true });
+  stage.addEventListener('touchend', (e) => {
+    if (x0 == null) return;
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+    x0 = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) move(dx < 0 ? 1 : -1);
+    else if (dy > 110 && Math.abs(dy) > Math.abs(dx) * 1.5) close();          // swipe down to close
+    else if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && Date.now() - t0 < 300 && items[i].kind !== 'video') v.classList.toggle('bare');
+  });
+  stage.addEventListener('click', (e) => { if (e.target === stage) v.classList.toggle('bare'); });
+
+  v.querySelector('[data-share]').onclick = async () => {
+    try {
+      const r = await api('gallery.php', 'share', { body: { id: items[i].id } });
+      if (navigator.share) {
+        try { await navigator.share({ title: items[i].name, url: r.url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+      }
+      await navigator.clipboard.writeText(r.url);
+      toast('Link copied. ' + r.message);
+    } catch (e) { toast(e.message || 'Could not make a link.'); }
+  };
+  v.querySelector('[data-dl]').onclick = async () => {
+    const win = window.open('', '_blank');
+    try {
+      const r = await api('gallery.php', 'share', { body: { id: items[i].id } });
+      if (win) win.location.href = r.download; else location.href = r.download;
+    } catch (e) { if (win) win.close(); toast(e.message); }
+  };
+  v.querySelector('[data-info]').onclick = () => {
+    const it = items[i];
+    toast([it.name, gallerySize(it.size), it.width ? it.width + ' × ' + it.height : '',
+      it.folder ? 'in ' + it.folder.replace(/\/$/, '') : 'not in a folder', it.by ? 'added by ' + it.by : '']
+      .filter(Boolean).join(' · '));
+  };
+  v.querySelector('[data-del]').onclick = async () => {
+    const it = items[i];
+    if (!confirm('Delete "' + it.name + '" for everyone in the team? This cannot be undone.')) return;
+    try {
+      toast((await api('gallery.php', 'delete', { body: { id: it.id } })).message);
+      changed = true;
+      items.splice(i, 1);
+      if (!items.length) { close(); return; }
+      if (i >= items.length) i = items.length - 1;
+      show();
+    } catch (e) { toast(e.message); }
+  };
+  show();
 }
 
 /* ── Boot ─────────────────────────────────────────────────────── */
