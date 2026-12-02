@@ -245,3 +245,17 @@ function spaces_allow_origin(array $cfg, array $origins): void {
         ['content-md5' => base64_encode(md5($xml, true)), 'content-type' => 'application/xml'], $xml);
     if ($status !== 200) throw new Exception('Setting the upload permission failed: ' . spaces_error($status, $body));
 }
+
+/** The folders at the top of the Space ("chatter/", "friendsmedia/", …), for choosing the library's folder. */
+function spaces_top_folders(array $cfg): array {
+    [$status, , $body] = spaces_request($cfg, 'GET', '', ['list-type' => '2', 'delimiter' => '/', 'max-keys' => '1000']);
+    if ($status !== 200) throw new Exception('Listing the Space failed: ' . spaces_error($status, $body));
+    $xml = @simplexml_load_string($body);
+    $out = [];
+    if ($xml !== false) foreach ($xml->CommonPrefixes as $p) {
+        $f = (string)$p->Prefix;
+        if ($f !== '' && $f[0] !== '.') $out[] = $f;   // not the app's own .thumbs
+    }
+    sort($out, SORT_NATURAL | SORT_FLAG_CASE);
+    return $out;
+}

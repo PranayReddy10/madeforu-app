@@ -111,6 +111,12 @@ foreach ($FIELDS as $k => $default) {
 }
 $hasSecret = gallery_setting($conn, 'spaces_secret') !== '';
 $cfg = spaces_config($conn);
+// The Space's top-level folders, so the library's folder is picked, not typed.
+$topFolders = null;
+if ($cfg) {
+    try { $topFolders = spaces_top_folders($cfg); } catch (Throwable $e) { $topFolders = null; }
+}
+$curRoot = spaces_clean_root($vals['spaces_root']);
 $stats = $conn->query("SELECT SUM(kind = 'image') photos, SUM(kind = 'video') videos, SUM(CASE WHEN kind IN ('image','video') THEN size ELSE 0 END) bytes FROM gallery_items")->fetch_assoc();
 $synced = (int)gallery_setting($conn, 'gallery_synced_at');
 $cors = gallery_setting($conn, 'gallery_cors');
@@ -171,6 +177,7 @@ function gs_size(float $b): string {
       or the Android app to see them by folder or all together, play videos, add new ones, and lock a folder with a password.</p>
     <div class="stats">
       <div class="stat">Connection<br><?= $cfg ? '<span class="ok">✓ Keys saved</span>' : '<span class="no">Not set up</span>' ?></div>
+      <div class="stat">Library shows<br><b><?= e($vals['spaces_bucket']) ?> / <?= $curRoot === '' ? 'everything' : e(rtrim($curRoot, '/')) ?></b></div>
       <div class="stat">Photos<br><b><?= number_format((int)($stats['photos'] ?? 0)) ?></b></div>
       <div class="stat">Videos<br><b><?= number_format((int)($stats['videos'] ?? 0)) ?></b></div>
       <div class="stat">Size<br><b><?= gs_size((float)($stats['bytes'] ?? 0)) ?></b></div>
@@ -194,8 +201,18 @@ function gs_size(float $b): string {
           <input type="text" name="spaces_key" value="<?= e($vals['spaces_key']) ?>" autocomplete="off" placeholder="DO00…"></div>
         <div><label>Secret key <?= $hasSecret ? '<span class="ok">(saved — leave blank to keep)</span>' : '' ?></label>
           <input type="password" name="spaces_secret" value="" autocomplete="new-password" placeholder="<?= $hasSecret ? '••••••••' : 'paste the secret' ?>"></div>
-        <div><label>Library folder in the Space <span style="color:#8a8d91">(only the folder's own name, without the Space name; blank = the whole Space)</span></label>
-          <input type="text" name="spaces_root" value="<?= e($vals['spaces_root']) ?>" placeholder="e.g. friendsmedia"></div>
+        <div><label>Library folder — only this folder of the Space is shown, and new photos and folders go into it</label>
+          <?php if ($topFolders !== null): ?>
+            <?php if ($curRoot !== '' && !in_array($curRoot, $topFolders, true)) $topFolders[] = $curRoot; ?>
+            <select name="spaces_root" style="width:100%;padding:9px 10px;border:1px solid #ccd0d5;border-radius:6px;font-size:14px;font-family:inherit;background:#fff">
+              <option value="" <?= $curRoot === '' ? 'selected' : '' ?>>The whole Space (every folder)</option>
+              <?php foreach ($topFolders as $f): ?>
+                <option value="<?= e(rtrim($f, '/')) ?>" <?= $f === $curRoot ? 'selected' : '' ?>><?= e($vals['spaces_bucket'] . ' / ' . rtrim($f, '/')) ?></option>
+              <?php endforeach; ?>
+            </select>
+          <?php else: ?>
+            <input type="text" name="spaces_root" value="<?= e($vals['spaces_root']) ?>" placeholder="e.g. friendsmedia">
+          <?php endif; ?></div>
         <div><label>CDN address <span style="color:#8a8d91">(for reference)</span></label>
           <input type="text" name="spaces_cdn" value="<?= e($vals['spaces_cdn']) ?>"></div>
       </div>
