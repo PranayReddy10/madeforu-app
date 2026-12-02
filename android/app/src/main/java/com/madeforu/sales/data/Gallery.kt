@@ -190,6 +190,19 @@ class GalleryApi(private val api: ApiClient) {
         }).map { msg(it, "Lock removed.") }
 
     /**
+     * Save a preview the phone made of a file that had none (a video's
+     * frame), so no other phone has to make it again. Returns its link.
+     */
+    suspend fun saveThumb(id: Int, jpeg: ByteArray): String? {
+        val put = api.post("gallery.php", "thumb_url", ApiClient.body { put("id", JsonPrimitive(id)) })
+            .successOrNull?.get("put_url") as? JsonPrimitive ?: return null
+        if (!put.isString) return null
+        if (api.putFile(put.content, jpeg.toRequestBody("image/jpeg".toMediaTypeOrNull())) !is ApiResult.Success) return null
+        val done = api.post("gallery.php", "thumb_done", ApiClient.body { put("id", JsonPrimitive(id)) })
+        return (done.successOrNull?.get("thumb") as? JsonPrimitive)?.content
+    }
+
+    /**
      * Upload one file from the phone into a folder: ask where, send it
      * straight to the Space with progress, send its preview, then tell
      * the library. Null when it was added, else the reason it was not.
@@ -290,6 +303,23 @@ object GalleryFiles {
                 }
             }
         }
+
+    /**
+     * A frame from a video in the library, read over the network (only the
+     * first second or so is fetched). Null if the phone cannot read it.
+     */
+    fun remoteVideoPreview(url: String): Preview? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(url, HashMap())
+            val frame = r.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            Preview(jpeg(scaled(frame)), frame.width, frame.height)
+        } catch (e: Exception) {
+            null
+        } finally {
+            try { r.release() } catch (e: Exception) { /* nothing to release */ }
+        }
+    }
 
     /** A 480 px JPEG of a photo, or of a video's first second, and the full size. Null if it cannot be read. */
     fun preview(context: Context, uri: Uri, type: String): Preview? = try {

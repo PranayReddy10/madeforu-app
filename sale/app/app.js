@@ -24,7 +24,7 @@ const DEFAULT_API = new URL('../api/', location.href).href;
  * browser, the server or the app is the stale one. It must match the
  * CACHE name in sw.js.
  */
-const BUILD = '2026-12-02.1';
+const BUILD = '2026-12-02.2';
 
 /** What this build of the app expects the server to be able to do. */
 const NEEDS_FEATURES = ['revenue_breakdown', 'expense_create', 'activity_feed', 'push', 'expense_receipts', 'price_history',
@@ -3253,6 +3253,7 @@ function galleryGrid(box, load, { empty = 'Nothing here yet.', onChange = null }
         + (it.kind === 'video' ? `<span class="gvid">${svg('play', 12)}</span>` : '');
       const img = cell.querySelector('img');
       if (img) img.onerror = () => { img.remove(); cell.insertAdjacentHTML('afterbegin', `<span class="gph">${svg('photos', 28)}</span>`); };
+      if (it.kind === 'video' && !it.thumb) galleryVideoPreview(cell, it);
       cell.onclick = () => galleryViewer(state.items, index, onChange);
       state.grid.appendChild(cell);
     });
@@ -3283,6 +3284,76 @@ function galleryGrid(box, load, { empty = 'Nothing here yet.', onChange = null }
   }
   more();
   return state;
+}
+
+/*
+ * Videos that came into the Space without a preview show a frame of
+ * themselves instead of a bare play mark: when one scrolls into view the
+ * phone reads its first second, draws a frame, shows it, and saves it to
+ * the library, so nobody's phone has to do it again (the server cannot:
+ * shared hosting has no video tools). Two at a time, only those on screen.
+ */
+const galleryVid = { busy: 0, queue: [], io: null };
+
+function galleryVideoPreview(cell, it) {
+  if (!('IntersectionObserver' in window)) return;
+  if (!galleryVid.io) {
+    galleryVid.io = new IntersectionObserver((entries) => entries.forEach((e) => {
+      if (!e.isIntersecting) return;
+      galleryVid.io.unobserve(e.target);
+      galleryVid.queue.push(e.target);
+      galleryVideoPump();
+    }), { rootMargin: '200px' });
+  }
+  cell._gitem = it;
+  galleryVid.io.observe(cell);
+}
+
+function galleryVideoPump() {
+  while (galleryVid.busy < 2 && galleryVid.queue.length) {
+    const cell = galleryVid.queue.shift();
+    if (!document.body.contains(cell)) continue;
+    galleryVid.busy++;
+    galleryVideoFrame(cell, cell._gitem).finally(() => { galleryVid.busy--; galleryVideoPump(); });
+  }
+}
+
+async function galleryVideoFrame(cell, it) {
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto';
+  v.crossOrigin = 'anonymous';           // so the frame can be read back off the canvas
+  v.src = it.url;
+  try {
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('slow')), 25000);
+      v.onloadeddata = () => { v.currentTime = Math.min(1, (v.duration || 2) / 3); };
+      v.onseeked = () => { clearTimeout(t); resolve(); };
+      v.onerror = () => { clearTimeout(t); reject(new Error('unreadable')); };
+    });
+    const scale = Math.min(1, 480 / Math.max(v.videoWidth, v.videoHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(v.videoWidth * scale);
+    c.height = Math.round(v.videoHeight * scale);
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/jpeg', 0.8));
+    if (!blob) return;
+    const local = URL.createObjectURL(blob);
+    const ph = cell.querySelector('.gph');
+    if (ph) ph.outerHTML = `<img src="${local}" alt="">`;
+    it.thumb = local;                    // the viewer's poster, for now
+    const r = await api('gallery.php', 'thumb_url', { body: { id: it.id } });
+    if (r.put_url) {
+      await galleryPut(r.put_url, blob, 'image/jpeg');
+      const d = await api('gallery.php', 'thumb_done', { body: { id: it.id } });
+      if (d.thumb) it.thumb = d.thumb;
+    }
+  } catch (e) {
+    // Not readable here (an unusual codec, or uploads not allowed on the
+    // Space yet): the play mark stays, and the video still plays.
+  } finally {
+    v.removeAttribute('src');
+    v.load();
+  }
 }
 
 /* ── A folder ─────────────────────────────────────────────────── */
@@ -3621,9 +3692,12 @@ function galleryViewer(items, start, onChange) {
     v.querySelector('[data-n]').textContent = (i + 1) + ' / ' + items.length;
     v.querySelector('.prev').style.visibility = i > 0 ? '' : 'hidden';
     v.querySelector('.next').style.visibility = i < items.length - 1 ? '' : 'hidden';
+    zoom = { s: 1, x: 0, y: 0 };
     if (it.kind === 'video') {
       stage.innerHTML = `<video src="${esc(it.url)}" controls autoplay playsinline preload="metadata"
         ${it.thumb ? `poster="${esc(it.thumb)}"` : ''}></video>`;
+      // One finished: on to the next, if there is one.
+      stage.querySelector('video').onended = () => { if (items[i] === it && i < items.length - 1) move(1); };
     } else {
       // The small preview at once, the full photo as soon as it arrives.
       stage.innerHTML = `<img src="${esc(it.thumb || it.url)}" alt="${esc(it.name)}">`;
@@ -3633,6 +3707,27 @@ function galleryViewer(items, start, onChange) {
         full.src = it.url;
       }
     }
+  };
+  /*
+   * Zoom on a photo: pinch, double-tap (or double-click), or the mouse
+   * wheel; drag to look around while zoomed. Swiping to the next photo
+   * waits until it is back to normal size.
+   */
+  let zoom = { s: 1, x: 0, y: 0 };
+  const applyZoom = () => {
+    const img = stage.querySelector('img');
+    if (!img) return;
+    const maxX = Math.max(0, (img.clientWidth * zoom.s - stage.clientWidth) / 2);
+    const maxY = Math.max(0, (img.clientHeight * zoom.s - stage.clientHeight) / 2);
+    zoom.x = Math.max(-maxX, Math.min(maxX, zoom.x));
+    zoom.y = Math.max(-maxY, Math.min(maxY, zoom.y));
+    img.style.transition = 'none';
+    img.style.transform = zoom.s === 1 ? '' : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`;
+  };
+  const toggleZoom = () => {
+    if (items[i].kind === 'video') return;
+    zoom = zoom.s > 1 ? { s: 1, x: 0, y: 0 } : { s: 2.5, x: 0, y: 0 };
+    applyZoom();
   };
   const move = (d) => {
     if (i + d < 0 || i + d >= items.length) return;
@@ -3665,15 +3760,65 @@ function galleryViewer(items, start, onChange) {
   v.querySelector('.prev').onclick = () => move(-1);
   v.querySelector('.next').onclick = () => move(1);
 
-  let x0 = null, y0 = 0, t0 = 0;
-  stage.addEventListener('touchstart', (e) => { if (e.touches.length === 1) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); } }, { passive: true });
+  let x0 = null, y0 = 0, t0 = 0, lastTap = 0, tapTimer = null;
+  let pinch = null, pan = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  stage.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2 && items[i].kind !== 'video') {
+      pinch = { d: dist(e.touches), s: zoom.s };
+      x0 = null; pan = null;
+    } else if (e.touches.length === 1) {
+      x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now();
+      pan = zoom.s > 1 ? { x: x0, y: y0, zx: zoom.x, zy: zoom.y } : null;
+    }
+  }, { passive: true });
+  stage.addEventListener('touchmove', (e) => {
+    if (pinch && e.touches.length === 2) {
+      e.preventDefault();
+      zoom.s = Math.max(1, Math.min(5, pinch.s * dist(e.touches) / pinch.d));
+      if (zoom.s === 1) { zoom.x = 0; zoom.y = 0; }
+      applyZoom();
+    } else if (pan && e.touches.length === 1) {
+      e.preventDefault();
+      zoom.x = pan.zx + (e.touches[0].clientX - pan.x);
+      zoom.y = pan.zy + (e.touches[0].clientY - pan.y);
+      applyZoom();
+    }
+  }, { passive: false });
   stage.addEventListener('touchend', (e) => {
+    if (pinch) { if (e.touches.length < 2) pinch = null; if (zoom.s < 1.05) { zoom = { s: 1, x: 0, y: 0 }; applyZoom(); } return; }
     if (x0 == null) return;
     const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
     x0 = null;
+    const wasPan = !!pan; pan = null;
+    const tap = Math.abs(dx) < 10 && Math.abs(dy) < 10 && Date.now() - t0 < 300;
+    if (tap && items[i].kind !== 'video') {
+      // Two taps close together zoom; one tap shows or hides the bars.
+      if (Date.now() - lastTap < 300) { clearTimeout(tapTimer); lastTap = 0; toggleZoom(); }
+      else { lastTap = Date.now(); tapTimer = setTimeout(() => v.classList.toggle('bare'), 300); }
+      return;
+    }
+    if (zoom.s > 1 || wasPan) return;                                           // zoomed: that was a drag, not a swipe
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) move(dx < 0 ? 1 : -1);
     else if (dy > 110 && Math.abs(dy) > Math.abs(dx) * 1.5) close();          // swipe down to close
-    else if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && Date.now() - t0 < 300 && items[i].kind !== 'video') v.classList.toggle('bare');
+  });
+  stage.addEventListener('dblclick', (e) => { if (e.target.tagName === 'IMG') toggleZoom(); });
+  stage.addEventListener('wheel', (e) => {
+    if (items[i].kind === 'video' || !stage.querySelector('img')) return;
+    e.preventDefault();
+    zoom.s = Math.max(1, Math.min(5, zoom.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+    if (zoom.s === 1) { zoom.x = 0; zoom.y = 0; }
+    applyZoom();
+  }, { passive: false });
+  // Mouse drag while zoomed (desktop).
+  stage.addEventListener('mousedown', (e) => {
+    if (zoom.s === 1 || e.target.tagName !== 'IMG') return;
+    e.preventDefault();
+    const start = { x: e.clientX, y: e.clientY, zx: zoom.x, zy: zoom.y };
+    const mm = (ev) => { zoom.x = start.zx + ev.clientX - start.x; zoom.y = start.zy + ev.clientY - start.y; applyZoom(); };
+    const mu = () => { window.removeEventListener('mousemove', mm); window.removeEventListener('mouseup', mu); };
+    window.addEventListener('mousemove', mm);
+    window.addEventListener('mouseup', mu);
   });
   stage.addEventListener('click', (e) => { if (e.target === stage) v.classList.toggle('bare'); });
 

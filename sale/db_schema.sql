@@ -524,6 +524,7 @@ CREATE TABLE IF NOT EXISTS `gallery_items` (
   `size` bigint(20) unsigned NOT NULL DEFAULT 0,
   `taken_at` datetime NOT NULL,
   `has_thumb` tinyint(1) NOT NULL DEFAULT 0,
+  `thumb_tries` tinyint(3) unsigned NOT NULL DEFAULT 0,
   `is_private` tinyint(1) NOT NULL DEFAULT 0,
   `width` int(11) DEFAULT NULL,
   `height` int(11) DEFAULT NULL,

@@ -13,8 +13,8 @@ android {
         applicationId = "com.madeforu.sales"
         minSdk = 24            // covers the Android 7 phones still on the stall table
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.4.1"
         vectorDrawables { useSupportLibrary = true }
 
         // The server the app talks to. Overridable in Settings, so a test

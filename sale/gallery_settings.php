@@ -83,6 +83,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $continue = true;
                 flash('Reading the Space… ' . number_format($r['seen']) . ' files in this round. Continuing…');
             }
+        } elseif ($action === 'thumbs') {
+            $cfg = spaces_config($conn);
+            if (!$cfg) throw new Exception('Save the keys first.');
+            $got = $conn->query("SELECT GET_LOCK('gallery_thumbs', 20) l")->fetch_assoc();
+            if ((int)($got['l'] ?? 0) !== 1) throw new Exception('Previews are already being made. Try again in a minute.');
+            $r = gallery_make_thumbs($conn, $cfg, 20.0);
+            $conn->query("SELECT RELEASE_LOCK('gallery_thumbs')");
+            if ($r['left'] > 0 && $r['made'] > 0) {
+                $continue = 'thumbs';
+                flash('Made ' . $r['made'] . ' previews in this round; ' . number_format($r['left']) . ' to go. Continuing…');
+            } else {
+                flash($r['left'] > 0 ? 'Done for now: ' . $r['left'] . ' photos could not be made smaller this time.' : 'Every photo has a preview.');
+            }
         } elseif ($action === 'unlock_folder') {
             // For a folder whose password nobody remembers. Signed in to the
             // website = trusted partner, as everywhere else on this panel.
@@ -100,7 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (Throwable $e) {
         flash($e->getMessage(), 'error');
     }
-    header('Location: gallery_settings.php' . ($continue ? '?continue=1' : ''));
+    header('Location: gallery_settings.php' . ($continue === 'thumbs' ? '?thumbs=1' : ($continue ? '?continue=1' : '')));
     exit;
 }
 
@@ -111,9 +124,16 @@ foreach ($FIELDS as $k => $default) {
 }
 $hasSecret = gallery_setting($conn, 'spaces_secret') !== '';
 $cfg = spaces_config($conn);
+// The Space's top-level folders, so the library's folder is picked, not typed.
+$topFolders = null;
+if ($cfg) {
+    try { $topFolders = spaces_top_folders($cfg); } catch (Throwable $e) { $topFolders = null; }
+}
+$curRoot = spaces_clean_root($vals['spaces_root']);
 $stats = $conn->query("SELECT SUM(kind = 'image') photos, SUM(kind = 'video') videos, SUM(CASE WHEN kind IN ('image','video') THEN size ELSE 0 END) bytes FROM gallery_items")->fetch_assoc();
 $synced = (int)gallery_setting($conn, 'gallery_synced_at');
 $cors = gallery_setting($conn, 'gallery_cors');
+$thumbsLeft = gallery_thumbs_left($conn);
 $locked = $conn->query('SELECT f.path, a.name FROM gallery_folders f LEFT JOIN admins a ON a.id = f.locked_by WHERE f.password_hash IS NOT NULL ORDER BY f.path')->fetch_all(MYSQLI_ASSOC);
 $flash = flash();
 
@@ -171,6 +191,7 @@ function gs_size(float $b): string {
       or the Android app to see them by folder or all together, play videos, add new ones, and lock a folder with a password.</p>
     <div class="stats">
       <div class="stat">Connection<br><?= $cfg ? '<span class="ok">✓ Keys saved</span>' : '<span class="no">Not set up</span>' ?></div>
+      <div class="stat">Library shows<br><b><?= e($vals['spaces_bucket']) ?> / <?= $curRoot === '' ? 'everything' : e(rtrim($curRoot, '/')) ?></b></div>
       <div class="stat">Photos<br><b><?= number_format((int)($stats['photos'] ?? 0)) ?></b></div>
       <div class="stat">Videos<br><b><?= number_format((int)($stats['videos'] ?? 0)) ?></b></div>
       <div class="stat">Size<br><b><?= gs_size((float)($stats['bytes'] ?? 0)) ?></b></div>
@@ -194,8 +215,18 @@ function gs_size(float $b): string {
           <input type="text" name="spaces_key" value="<?= e($vals['spaces_key']) ?>" autocomplete="off" placeholder="DO00…"></div>
         <div><label>Secret key <?= $hasSecret ? '<span class="ok">(saved — leave blank to keep)</span>' : '' ?></label>
           <input type="password" name="spaces_secret" value="" autocomplete="new-password" placeholder="<?= $hasSecret ? '••••••••' : 'paste the secret' ?>"></div>
-        <div><label>Library folder in the Space <span style="color:#8a8d91">(only the folder's own name, without the Space name; blank = the whole Space)</span></label>
-          <input type="text" name="spaces_root" value="<?= e($vals['spaces_root']) ?>" placeholder="e.g. friendsmedia"></div>
+        <div><label>Library folder — only this folder of the Space is shown, and new photos and folders go into it</label>
+          <?php if ($topFolders !== null): ?>
+            <?php if ($curRoot !== '' && !in_array($curRoot, $topFolders, true)) $topFolders[] = $curRoot; ?>
+            <select name="spaces_root" style="width:100%;padding:9px 10px;border:1px solid #ccd0d5;border-radius:6px;font-size:14px;font-family:inherit;background:#fff">
+              <option value="" <?= $curRoot === '' ? 'selected' : '' ?>>The whole Space (every folder)</option>
+              <?php foreach ($topFolders as $f): ?>
+                <option value="<?= e(rtrim($f, '/')) ?>" <?= $f === $curRoot ? 'selected' : '' ?>><?= e($vals['spaces_bucket'] . ' / ' . rtrim($f, '/')) ?></option>
+              <?php endforeach; ?>
+            </select>
+          <?php else: ?>
+            <input type="text" name="spaces_root" value="<?= e($vals['spaces_root']) ?>" placeholder="e.g. friendsmedia">
+          <?php endif; ?></div>
         <div><label>CDN address <span style="color:#8a8d91">(for reference)</span></label>
           <input type="text" name="spaces_cdn" value="<?= e($vals['spaces_cdn']) ?>"></div>
       </div>
@@ -222,6 +253,18 @@ function gs_size(float $b): string {
       up to date themselves, and anything added to the Space some other way appears within about 10 minutes.</p>
     <form method="post" id="syncform"><?= csrf_field() ?><input type="hidden" name="action" value="sync">
       <button class="primary">Read the Space now</button></form>
+  </div>
+
+  <div class="card">
+    <h2>4 · Previews (makes the apps fast)</h2>
+    <p class="hint">The apps show a small preview of each photo in the grid and open the full photo only when tapped.
+      Photos added from the apps come with one; photos that were in the Space before need one made. The server does
+      this by itself in the background a little at a time, or all at once here. Video previews are made by the apps as they show them.</p>
+    <p class="hint">Photos still without a preview: <b><?= number_format($thumbsLeft) ?></b></p>
+    <?php if ($thumbsLeft > 0): ?>
+    <form method="post" id="thumbform"><?= csrf_field() ?><input type="hidden" name="action" value="thumbs">
+      <button class="primary">Make previews now</button></form>
+    <?php endif; ?>
   </div>
 
   <div class="card">
@@ -254,6 +297,9 @@ function gs_size(float $b): string {
     </ol>
   </div>
 
+<?php if (isset($_GET['thumbs']) && $thumbsLeft > 0): ?>
+<script>setTimeout(function () { var f = document.getElementById('thumbform'); if (f) f.submit(); }, 400);</script>
+<?php endif; ?>
 <?php if (isset($_GET['continue'])): ?>
 <script>setTimeout(function () { document.getElementById('syncform').submit(); }, 400);</script>
 <?php endif; ?>
