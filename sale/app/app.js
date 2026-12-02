@@ -24,7 +24,7 @@ const DEFAULT_API = new URL('../api/', location.href).href;
  * browser, the server or the app is the stale one. It must match the
  * CACHE name in sw.js.
  */
-const BUILD = '2026-12-02.2';
+const BUILD = '2026-12-02.3';
 
 /** What this build of the app expects the server to be able to do. */
 const NEEDS_FEATURES = ['revenue_breakdown', 'expense_create', 'activity_feed', 'push', 'expense_receipts', 'price_history',
@@ -3674,8 +3674,9 @@ function galleryViewer(items, start, onChange) {
       <div class="grow"><div class="t"></div><div class="s"></div></div>
       <span class="s" data-n style="opacity:.75;font-size:12px"></span></div>
     <div class="stage"></div>
-    <button class="vbtn nav prev" aria-label="Previous">${svg('chevL', 22)}</button>
-    <button class="vbtn nav next" aria-label="Next">${svg('chevR', 22)}</button>
+    <div class="vplay" hidden>${svg('play', 30)}</div>
+    <div class="vseek" hidden><span data-cur>0:00</span>
+      <input type="range" min="0" max="1000" value="0" aria-label="Position in the video"><span data-dur>0:00</span></div>
     <div class="vbottom">
       <button class="vact" data-share>${svg('share', 22)}<span>Share</span></button>
       <button class="vact" data-dl>${svg('download', 22)}<span>Download</span></button>
@@ -3683,6 +3684,25 @@ function galleryViewer(items, start, onChange) {
       <button class="vact" data-del>${svg('trash', 22)}<span>Delete</span></button></div>`;
   document.body.appendChild(v);
   const stage = v.querySelector('.stage');
+  const seek = v.querySelector('.vseek');
+  const seekBar = seek.querySelector('input');
+  const playMark = v.querySelector('.vplay');
+  let seeking = false;
+  seekBar.addEventListener('input', () => {
+    const vid = stage.querySelector('video');
+    if (!vid || !vid.duration) return;
+    seeking = true;
+    vid.currentTime = seekBar.value / 1000 * vid.duration;
+    seek.querySelector('[data-cur]').textContent =
+      Math.floor(vid.currentTime / 60) + ':' + String(Math.floor(vid.currentTime % 60)).padStart(2, '0');
+  });
+  seekBar.addEventListener('change', () => { seeking = false; });
+  const togglePlay = () => {
+    const vid = stage.querySelector('video');
+    if (!vid) return;
+    if (vid.paused) vid.play().catch(() => {}); else vid.pause();
+  };
+  playMark.addEventListener('click', togglePlay);
 
   const show = () => {
     const it = items[i];
@@ -3690,14 +3710,27 @@ function galleryViewer(items, start, onChange) {
     v.querySelector('.vtop .grow .s').textContent = galleryDay(it.taken_at) + ' · '
       + String(it.taken_at).slice(11, 16) + (it.by ? ' · ' + it.by : '');
     v.querySelector('[data-n]').textContent = (i + 1) + ' / ' + items.length;
-    v.querySelector('.prev').style.visibility = i > 0 ? '' : 'hidden';
-    v.querySelector('.next').style.visibility = i < items.length - 1 ? '' : 'hidden';
     zoom = { s: 1, x: 0, y: 0 };
+    seek.hidden = it.kind !== 'video';
+    playMark.hidden = true;
     if (it.kind === 'video') {
-      stage.innerHTML = `<video src="${esc(it.url)}" controls autoplay playsinline preload="metadata"
+      // No browser controls: they would take the swipe. Tap to pause or
+      // play, drag the bar to move through it; it plays again when it ends.
+      stage.innerHTML = `<video src="${esc(it.url)}" autoplay loop playsinline preload="metadata"
         ${it.thumb ? `poster="${esc(it.thumb)}"` : ''}></video>`;
-      // One finished: on to the next, if there is one.
-      stage.querySelector('video').onended = () => { if (items[i] === it && i < items.length - 1) move(1); };
+      const vid = stage.querySelector('video');
+      const fmt = (t) => (isFinite(t) && t > 0) ? Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0') : '0:00';
+      vid.ontimeupdate = () => {
+        if (seeking) return;
+        seekBar.value = vid.duration ? Math.round(vid.currentTime / vid.duration * 1000) : 0;
+        seek.querySelector('[data-cur]').textContent = fmt(vid.currentTime);
+      };
+      vid.onloadedmetadata = () => { seek.querySelector('[data-dur]').textContent = fmt(vid.duration); };
+      vid.onplay = () => { playMark.hidden = true; };
+      vid.onpause = () => { playMark.hidden = false; };
+      seekBar.value = 0;
+      seek.querySelector('[data-cur]').textContent = '0:00';
+      seek.querySelector('[data-dur]').textContent = '0:00';
     } else {
       // The small preview at once, the full photo as soon as it arrives.
       stage.innerHTML = `<img src="${esc(it.thumb || it.url)}" alt="${esc(it.name)}">`;
@@ -3757,8 +3790,6 @@ function galleryViewer(items, start, onChange) {
   document.addEventListener('keydown', onKey);
 
   v.querySelector('[data-x]').onclick = close;
-  v.querySelector('.prev').onclick = () => move(-1);
-  v.querySelector('.next').onclick = () => move(1);
 
   let x0 = null, y0 = 0, t0 = 0, lastTap = 0, tapTimer = null;
   let pinch = null, pan = null;
@@ -3792,7 +3823,8 @@ function galleryViewer(items, start, onChange) {
     x0 = null;
     const wasPan = !!pan; pan = null;
     const tap = Math.abs(dx) < 10 && Math.abs(dy) < 10 && Date.now() - t0 < 300;
-    if (tap && items[i].kind !== 'video') {
+    if (tap && items[i].kind === 'video') return;   // the click that follows pauses or plays it
+    if (tap) {
       // Two taps close together zoom; one tap shows or hides the bars.
       if (Date.now() - lastTap < 300) { clearTimeout(tapTimer); lastTap = 0; toggleZoom(); }
       else { lastTap = Date.now(); tapTimer = setTimeout(() => v.classList.toggle('bare'), 300); }
@@ -3820,7 +3852,10 @@ function galleryViewer(items, start, onChange) {
     window.addEventListener('mousemove', mm);
     window.addEventListener('mouseup', mu);
   });
-  stage.addEventListener('click', (e) => { if (e.target === stage) v.classList.toggle('bare'); });
+  stage.addEventListener('click', (e) => {
+    if (e.target.tagName === 'VIDEO') togglePlay();
+    else if (e.target === stage && items[i].kind !== 'video') v.classList.toggle('bare');
+  });
 
   v.querySelector('[data-share]').onclick = async () => {
     try {
