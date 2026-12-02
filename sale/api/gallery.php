@@ -99,15 +99,20 @@ function gallery_new_password(string $key = 'password'): string {
  * gone out, spend a few seconds walking the Space if a sync is due.
  */
 function gallery_background_sync(mysqli $conn, ?array $cfg): void {
-    if ($cfg === null || !gallery_sync_due($conn)) return;
-    register_shutdown_function(function () use ($conn, $cfg) {
+    if ($cfg === null) return;
+    $sync = gallery_sync_due($conn);
+    // Not syncing: use the time to make previews for photos that have none.
+    if (!$sync && gallery_thumbs_left($conn) === 0) return;
+    register_shutdown_function(function () use ($conn, $cfg, $sync) {
         if (function_exists('litespeed_finish_request')) litespeed_finish_request();
         elseif (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
         try {
-            $got = $conn->query("SELECT GET_LOCK('gallery_sync', 0) l")->fetch_assoc();
+            $lock = $sync ? 'gallery_sync' : 'gallery_thumbs';
+            $got = $conn->query("SELECT GET_LOCK('$lock', 0) l")->fetch_assoc();
             if ((int)($got['l'] ?? 0) !== 1) return;
-            gallery_sync($conn, $cfg, 8.0);
-            $conn->query("SELECT RELEASE_LOCK('gallery_sync')");
+            if ($sync) gallery_sync($conn, $cfg, 8.0);
+            else gallery_make_thumbs($conn, $cfg, 10.0);
+            $conn->query("SELECT RELEASE_LOCK('$lock')");
         } catch (Throwable $e) {
             // A background refresh failing must never reach the user; the
             // Photo library page shows sync errors when run by hand.
@@ -126,6 +131,7 @@ api_dispatch([
             'photos'    => (int)($counts['photos'] ?? 0),
             'videos'    => (int)($counts['videos'] ?? 0),
             'max_upload' => GALLERY_MAX_UPLOAD,
+            'thumbs_left' => gallery_thumbs_left($conn),
         ]);
     },
 
@@ -307,6 +313,28 @@ api_dispatch([
         $s->close();
         $row = $conn->query('SELECT * FROM gallery_items WHERE okey = \'' . $conn->real_escape_string($key) . '\'')->fetch_assoc();
         api_ok(['item' => gallery_item_out($cfg, $row, gallery_admin_names($conn)), 'message' => 'Added ' . $name . '.']);
+    },
+
+    // A preview for a file that has none, made by the app that is showing
+    // it (a video's frame, which the server cannot take): where to put it…
+    'thumb_url' => function () use ($conn, $cfg, $me) {
+        $cfg = gallery_cfg($cfg);
+        $row = gallery_item_by_id($conn, api_int('id'));
+        gallery_need_open($conn, $me, (string)$row['folder']);
+        if ((int)$row['has_thumb'] === 1) api_ok(['put_url' => null]);
+        api_ok(['put_url' => spaces_presign($cfg, 'PUT', gallery_thumb_key($cfg, (string)$row['okey']), 900)]);
+    },
+
+    // …and that it is there.
+    'thumb_done' => function () use ($conn, $cfg, $me) {
+        $cfg = gallery_cfg($cfg);
+        $row = gallery_item_by_id($conn, api_int('id'));
+        gallery_need_open($conn, $me, (string)$row['folder']);
+        $head = spaces_head($cfg, gallery_thumb_key($cfg, (string)$row['okey']));
+        if ($head === null || $head['size'] < 100) throw new ApiInputError('The preview did not arrive.');
+        gallery_record_thumb($conn, $cfg, (string)$row['okey'], $head['size']);
+        $fresh = gallery_item_by_id($conn, (int)$row['id']);
+        api_ok(['thumb' => gallery_item_out($cfg, $fresh)['thumb']]);
     },
 
     'delete' => function () use ($conn, $cfg, $me) {

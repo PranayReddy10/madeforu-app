@@ -13,7 +13,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +47,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -90,6 +96,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +113,7 @@ import coil.compose.AsyncImage
 import com.madeforu.sales.core.ApiResult
 import com.madeforu.sales.core.isAuthFailure
 import com.madeforu.sales.data.GalleryFolder
+import com.madeforu.sales.data.GalleryFiles
 import com.madeforu.sales.data.GalleryFolderPage
 import com.madeforu.sales.data.GalleryItem
 import com.madeforu.sales.data.Repository
@@ -121,6 +130,10 @@ import com.madeforu.sales.ui.theme.BrandGradient
 import com.madeforu.sales.ui.theme.negativeColor
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -747,7 +760,7 @@ private fun PhotoGrid(
                     Text(heading, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 2.dp, top = 12.dp, bottom = 5.dp))
                 }
             } else {
-                item { PhotoCell(items[index]) { viewing = index } }
+                item { PhotoCell(items[index], repository) { viewing = index } }
             }
         }
         if (busy) {
@@ -788,7 +801,22 @@ private fun PhotoGrid(
 }
 
 @Composable
-private fun PhotoCell(item: GalleryItem, onClick: () -> Unit) {
+private fun PhotoCell(item: GalleryItem, repository: Repository, onClick: () -> Unit) {
+    // A video with no preview: take a frame from it once it is on screen,
+    // show it, and save it to the library for every other phone.
+    var frame by remember(item.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    if (item.isVideo && item.thumb == null) {
+        LaunchedEffect(item.id) {
+            if (!VideoFrames.tried.add(item.id)) return@LaunchedEffect
+            val preview = VideoFrames.gate.withPermit {
+                withContext(Dispatchers.IO) { GalleryFiles.remoteVideoPreview(item.url) }
+            } ?: return@LaunchedEffect
+            frame = withContext(Dispatchers.Default) {
+                android.graphics.BitmapFactory.decodeByteArray(preview.jpeg, 0, preview.jpeg.size)
+            }
+            repository.gallery.saveThumb(item.id, preview.jpeg)
+        }
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -798,9 +826,17 @@ private fun PhotoCell(item: GalleryItem, onClick: () -> Unit) {
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
+        val shot = frame
         if (item.thumb != null) {
             AsyncImage(
                 model = item.thumb,
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (shot != null) {
+            Image(
+                bitmap = shot.asImageBitmap(),
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -819,6 +855,12 @@ private fun PhotoCell(item: GalleryItem, onClick: () -> Unit) {
             ) { Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(16.dp)) }
         }
     }
+}
+
+/** Two video frames at a time, and each video tried once per run of the app. */
+private object VideoFrames {
+    val gate = Semaphore(2)
+    val tried: MutableSet<Int> = java.util.Collections.synchronizedSet(HashSet())
 }
 
 /** "Today", "Yesterday", "Mon, 30 Nov", or with the year when it is not this one. */
@@ -873,13 +915,32 @@ private fun MediaViewer(
             HorizontalPager(state = pager, userScrollEnabled = !zoomed, modifier = Modifier.fillMaxSize()) { page ->
                 val item = items.getOrNull(page) ?: return@HorizontalPager
                 if (item.isVideo) {
-                    if (page == pager.currentPage) VideoPlayer(item) else VideoPoster(item)
+                    if (page == pager.currentPage) {
+                        // One finished: on to the next, if there is one.
+                        VideoPlayer(item, onEnded = {
+                            if (page < items.size - 1) scope.launch { pager.animateScrollToPage(page + 1) }
+                        })
+                    } else VideoPoster(item)
                 } else {
                     ZoomableImage(item, onTap = { bars = !bars }, onZoom = { zoomed = it })
                 }
             }
 
             val current = items.getOrNull(pager.currentPage)
+            // Arrows: always over a video (its player takes the swipe), with the bars over a photo.
+            if (current != null && (bars || current.isVideo) && !zoomed) {
+                val at = pager.currentPage
+                if (at > 0) {
+                    ViewerArrow(Icons.Filled.ChevronLeft, "Previous", Modifier.align(Alignment.CenterStart)) {
+                        scope.launch { pager.animateScrollToPage(at - 1) }
+                    }
+                }
+                if (at < items.size - 1) {
+                    ViewerArrow(Icons.Filled.ChevronRight, "Next", Modifier.align(Alignment.CenterEnd)) {
+                        scope.launch { pager.animateScrollToPage(at + 1) }
+                    }
+                }
+            }
             if (bars && current != null) {
                 Row(
                     Modifier
@@ -998,7 +1059,20 @@ private fun ViewerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, 
     }
 }
 
-/** The preview at once, the full photo over it as soon as it arrives. */
+@Composable
+private fun ViewerArrow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.padding(8.dp).size(42.dp).clip(CircleShape).background(Color(0x66000000)).clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, contentDescription = label, tint = Color.White) }
+}
+
+/**
+ * The preview at once, the full photo over it as soon as it arrives.
+ * Pinch to zoom (from normal size too), double-tap to zoom in or out,
+ * drag to look around while zoomed. One finger at normal size is left
+ * alone, so swiping to the next photo still works.
+ */
 @Composable
 private fun ZoomableImage(item: GalleryItem, onTap: () -> Unit, onZoom: (Boolean) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
@@ -1015,13 +1089,24 @@ private fun ZoomableImage(item: GalleryItem, onTap: () -> Unit, onZoom: (Boolean
                     },
                 )
             }
-            .pointerInput(item.id, scale > 1f) {
-                if (scale > 1f) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 5f)
-                        offset = if (scale > 1f) offset + pan else Offset.Zero
-                        onZoom(scale > 1f)
-                    }
+            .pointerInput(item.id) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val fingers = event.changes.count { it.pressed }
+                        if (fingers >= 2 || scale > 1f) {
+                            scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                            val pan = event.calculatePan()
+                            val maxX = size.width * (scale - 1f) / 2f
+                            val maxY = size.height * (scale - 1f) / 2f
+                            offset = if (scale > 1f) {
+                                Offset((offset.x + pan.x).coerceIn(-maxX, maxX), (offset.y + pan.y).coerceIn(-maxY, maxY))
+                            } else Offset.Zero
+                            onZoom(scale > 1f)
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
             }
             .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
@@ -1046,7 +1131,7 @@ private fun VideoPoster(item: GalleryItem) {
 
 /** Android's own player, streaming from the link; the controls appear on a tap. */
 @Composable
-private fun VideoPlayer(item: GalleryItem) {
+private fun VideoPlayer(item: GalleryItem, onEnded: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { ctx ->
@@ -1056,6 +1141,7 @@ private fun VideoPlayer(item: GalleryItem) {
                     setMediaController(controls)
                     setVideoURI(Uri.parse(item.url))
                     setOnPreparedListener { player -> player.isLooping = false; start(); controls.show(2500) }
+                    setOnCompletionListener { onEnded() }
                 }
             },
             onRelease = { it.stopPlayback() },

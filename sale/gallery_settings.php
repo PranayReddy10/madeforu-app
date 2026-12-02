@@ -83,6 +83,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $continue = true;
                 flash('Reading the Space… ' . number_format($r['seen']) . ' files in this round. Continuing…');
             }
+        } elseif ($action === 'thumbs') {
+            $cfg = spaces_config($conn);
+            if (!$cfg) throw new Exception('Save the keys first.');
+            $got = $conn->query("SELECT GET_LOCK('gallery_thumbs', 20) l")->fetch_assoc();
+            if ((int)($got['l'] ?? 0) !== 1) throw new Exception('Previews are already being made. Try again in a minute.');
+            $r = gallery_make_thumbs($conn, $cfg, 20.0);
+            $conn->query("SELECT RELEASE_LOCK('gallery_thumbs')");
+            if ($r['left'] > 0 && $r['made'] > 0) {
+                $continue = 'thumbs';
+                flash('Made ' . $r['made'] . ' previews in this round; ' . number_format($r['left']) . ' to go. Continuing…');
+            } else {
+                flash($r['left'] > 0 ? 'Done for now: ' . $r['left'] . ' photos could not be made smaller this time.' : 'Every photo has a preview.');
+            }
         } elseif ($action === 'unlock_folder') {
             // For a folder whose password nobody remembers. Signed in to the
             // website = trusted partner, as everywhere else on this panel.
@@ -100,7 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (Throwable $e) {
         flash($e->getMessage(), 'error');
     }
-    header('Location: gallery_settings.php' . ($continue ? '?continue=1' : ''));
+    header('Location: gallery_settings.php' . ($continue === 'thumbs' ? '?thumbs=1' : ($continue ? '?continue=1' : '')));
     exit;
 }
 
@@ -120,6 +133,7 @@ $curRoot = spaces_clean_root($vals['spaces_root']);
 $stats = $conn->query("SELECT SUM(kind = 'image') photos, SUM(kind = 'video') videos, SUM(CASE WHEN kind IN ('image','video') THEN size ELSE 0 END) bytes FROM gallery_items")->fetch_assoc();
 $synced = (int)gallery_setting($conn, 'gallery_synced_at');
 $cors = gallery_setting($conn, 'gallery_cors');
+$thumbsLeft = gallery_thumbs_left($conn);
 $locked = $conn->query('SELECT f.path, a.name FROM gallery_folders f LEFT JOIN admins a ON a.id = f.locked_by WHERE f.password_hash IS NOT NULL ORDER BY f.path')->fetch_all(MYSQLI_ASSOC);
 $flash = flash();
 
@@ -242,6 +256,18 @@ function gs_size(float $b): string {
   </div>
 
   <div class="card">
+    <h2>4 · Previews (makes the apps fast)</h2>
+    <p class="hint">The apps show a small preview of each photo in the grid and open the full photo only when tapped.
+      Photos added from the apps come with one; photos that were in the Space before need one made. The server does
+      this by itself in the background a little at a time, or all at once here. Video previews are made by the apps as they show them.</p>
+    <p class="hint">Photos still without a preview: <b><?= number_format($thumbsLeft) ?></b></p>
+    <?php if ($thumbsLeft > 0): ?>
+    <form method="post" id="thumbform"><?= csrf_field() ?><input type="hidden" name="action" value="thumbs">
+      <button class="primary">Make previews now</button></form>
+    <?php endif; ?>
+  </div>
+
+  <div class="card">
     <h2>Locked folders</h2>
     <p class="hint">A partner can lock a folder with a password from the app. If the password is forgotten, take the lock off here;
       the folder can then be locked again with a new one.</p>
@@ -271,6 +297,9 @@ function gs_size(float $b): string {
     </ol>
   </div>
 
+<?php if (isset($_GET['thumbs']) && $thumbsLeft > 0): ?>
+<script>setTimeout(function () { var f = document.getElementById('thumbform'); if (f) f.submit(); }, 400);</script>
+<?php endif; ?>
 <?php if (isset($_GET['continue'])): ?>
 <script>setTimeout(function () { document.getElementById('syncform').submit(); }, 400);</script>
 <?php endif; ?>

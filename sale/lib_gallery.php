@@ -55,6 +55,7 @@ function gallery_ensure_schema(mysqli $conn): void {
       `size` bigint(20) unsigned NOT NULL DEFAULT 0,
       `taken_at` datetime NOT NULL,
       `has_thumb` tinyint(1) NOT NULL DEFAULT 0,
+      `thumb_tries` tinyint(3) unsigned NOT NULL DEFAULT 0,
       `is_private` tinyint(1) NOT NULL DEFAULT 0,
       `width` int(11) DEFAULT NULL,
       `height` int(11) DEFAULT NULL,
@@ -66,6 +67,10 @@ function gallery_ensure_schema(mysqli $conn): void {
       KEY `idx_gallery_kind_taken` (`kind`,`taken_at`),
       KEY `idx_gallery_folder` (`folder`(191))
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    // Added after the first release: a table made then lacks it.
+    if ($conn->query("SHOW COLUMNS FROM gallery_items LIKE 'thumb_tries'")->num_rows === 0) {
+        $conn->query("ALTER TABLE gallery_items ADD COLUMN thumb_tries tinyint(3) unsigned NOT NULL DEFAULT 0 AFTER has_thumb");
+    }
     $conn->query("CREATE TABLE IF NOT EXISTS `gallery_folders` (
       `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
       `path` varchar(512) NOT NULL,
@@ -499,4 +504,111 @@ function gallery_secure(mysqli $conn, array $cfg, string $path, float $budget = 
     $left = (int)$s->get_result()->fetch_row()[0];
     $s->close();
     return $left;
+}
+
+// ── Previews ───────────────────────────────────────────────────────────
+
+/** A file now has a preview in the Space: index it and mark the file. */
+function gallery_record_thumb(mysqli $conn, array $cfg, string $okey, int $size): void {
+    $thumbKey = gallery_thumb_key($cfg, $okey);
+    $tn = mb_substr(basename($thumbKey), 0, 255);
+    $tf = GALLERY_THUMB_DIR;
+    $run = (int)gallery_setting($conn, 'gallery_sync_run');
+    $s = $conn->prepare("INSERT INTO gallery_items (okey, folder, name, kind, size, taken_at, is_private, seen_run)
+                         VALUES (?,?,?,'thumb',?,NOW(),1,?) ON DUPLICATE KEY UPDATE size = VALUES(size), seen_run = VALUES(seen_run)");
+    $s->bind_param('sssii', $thumbKey, $tf, $tn, $size, $run);
+    $s->execute();
+    $s->close();
+    $s = $conn->prepare('UPDATE gallery_items SET has_thumb = 1 WHERE okey = ?');
+    $s->bind_param('s', $okey);
+    $s->execute();
+    $s->close();
+}
+
+/** Photos still without a preview that are worth trying (not ones that already failed twice). */
+function gallery_thumbs_left(mysqli $conn): int {
+    return (int)$conn->query("SELECT COUNT(*) FROM gallery_items WHERE kind = 'image' AND has_thumb = 0 AND thumb_tries < 2")->fetch_row()[0];
+}
+
+/**
+ * A 480 px JPEG of a photo, straightened by its EXIF orientation, or null
+ * when GD cannot read it (HEIC, a broken file) or it would not fit in memory.
+ */
+function gallery_shrink(string $bytes): ?string {
+    if (!function_exists('imagecreatefromstring')) return null;
+    $info = @getimagesizefromstring($bytes);
+    if (!$info || $info[0] < 1 || $info[1] < 1) return null;
+    [$w, $h] = $info;
+    // Decoding takes about 5 bytes a pixel; do not let one huge photo take the request down.
+    $limit = ini_get('memory_limit');
+    $bytesLimit = $limit === '-1' ? PHP_INT_MAX : (int)$limit * (str_ends_with(strtoupper((string)$limit), 'G') ? 1 << 30 : (str_ends_with(strtoupper((string)$limit), 'M') ? 1 << 20 : 1));
+    if (memory_get_usage() + $w * $h * 5 + 20 * 1048576 > $bytesLimit) return null;
+    $src = @imagecreatefromstring($bytes);
+    if (!$src) return null;
+    if (($info[2] ?? 0) === IMAGETYPE_JPEG && function_exists('exif_read_data')) {
+        $fp = fopen('php://memory', 'r+');
+        fwrite($fp, $bytes);
+        rewind($fp);
+        $exif = @exif_read_data($fp);
+        fclose($fp);
+        $turn = [3 => 180, 6 => -90, 8 => 90][(int)($exif['Orientation'] ?? 1)] ?? 0;
+        if ($turn !== 0) {
+            $r = imagerotate($src, $turn, 0);
+            if ($r) { imagedestroy($src); $src = $r; }
+        }
+    }
+    $w = imagesx($src);
+    $h = imagesy($src);
+    $scale = min(1, 480 / max($w, $h));
+    $tw = max(1, (int)round($w * $scale));
+    $th = max(1, (int)round($h * $scale));
+    $dst = imagecreatetruecolor($tw, $th);
+    imagefill($dst, 0, 0, imagecolorallocate($dst, 255, 255, 255));   // transparent PNGs on white, not black
+    imagecopyresampled($dst, $src, 0, 0, 0, 0, $tw, $th, $w, $h);
+    imagedestroy($src);
+    ob_start();
+    imagejpeg($dst, null, 78);
+    $jpeg = (string)ob_get_clean();
+    imagedestroy($dst);
+    return $jpeg !== '' ? $jpeg : null;
+}
+
+/**
+ * Make previews for photos that came into the Space without one (all the
+ * files that were there before the app, or added another way). Without a
+ * preview the grid has to download every full-size photo, which is what
+ * made a large library slow. Time-boxed; returns what is left.
+ */
+function gallery_make_thumbs(mysqli $conn, array $cfg, float $budget = 15.0): array {
+    $started = microtime(true);
+    @ini_set('memory_limit', '512M');
+    $made = 0;
+    $tries = $conn->prepare('UPDATE gallery_items SET thumb_tries = thumb_tries + 1 WHERE id = ?');
+    while (microtime(true) - $started < $budget) {
+        $rows = $conn->query("SELECT id, okey, size FROM gallery_items
+                               WHERE kind = 'image' AND has_thumb = 0 AND thumb_tries < 2
+                               ORDER BY taken_at DESC LIMIT 10")->fetch_all(MYSQLI_ASSOC);
+        if (!$rows) break;
+        foreach ($rows as $r) {
+            if (microtime(true) - $started > $budget) break;
+            $id = (int)$r['id'];
+            $tries->bind_param('i', $id);
+            $tries->execute();                       // counted first: a file that crashes GD is not retried for ever
+            if ((int)$r['size'] > 40 * 1048576) { $conn->query("UPDATE gallery_items SET thumb_tries = 9 WHERE id = $id"); continue; }
+            try {
+                [$status, , $body] = spaces_request($cfg, 'GET', (string)$r['okey']);
+                if ($status !== 200) continue;
+                $jpeg = gallery_shrink($body);
+                unset($body);
+                if ($jpeg === null) { $conn->query("UPDATE gallery_items SET thumb_tries = 9 WHERE id = $id"); continue; }
+                spaces_put($cfg, gallery_thumb_key($cfg, (string)$r['okey']), $jpeg, 'image/jpeg');
+                gallery_record_thumb($conn, $cfg, (string)$r['okey'], strlen($jpeg));
+                $made++;
+            } catch (Throwable $e) {
+                // Counted as a try above; the next round moves on.
+            }
+        }
+    }
+    $tries->close();
+    return ['made' => $made, 'left' => gallery_thumbs_left($conn)];
 }
