@@ -4,7 +4,6 @@ package com.madeforu.sales.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -47,8 +46,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -72,6 +69,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -131,6 +130,7 @@ import com.madeforu.sales.ui.theme.negativeColor
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -915,32 +915,13 @@ private fun MediaViewer(
             HorizontalPager(state = pager, userScrollEnabled = !zoomed, modifier = Modifier.fillMaxSize()) { page ->
                 val item = items.getOrNull(page) ?: return@HorizontalPager
                 if (item.isVideo) {
-                    if (page == pager.currentPage) {
-                        // One finished: on to the next, if there is one.
-                        VideoPlayer(item, onEnded = {
-                            if (page < items.size - 1) scope.launch { pager.animateScrollToPage(page + 1) }
-                        })
-                    } else VideoPoster(item)
+                    if (page == pager.currentPage) VideoPlayer(item) else VideoPoster(item)
                 } else {
                     ZoomableImage(item, onTap = { bars = !bars }, onZoom = { zoomed = it })
                 }
             }
 
             val current = items.getOrNull(pager.currentPage)
-            // Arrows: always over a video (its player takes the swipe), with the bars over a photo.
-            if (current != null && (bars || current.isVideo) && !zoomed) {
-                val at = pager.currentPage
-                if (at > 0) {
-                    ViewerArrow(Icons.Filled.ChevronLeft, "Previous", Modifier.align(Alignment.CenterStart)) {
-                        scope.launch { pager.animateScrollToPage(at - 1) }
-                    }
-                }
-                if (at < items.size - 1) {
-                    ViewerArrow(Icons.Filled.ChevronRight, "Next", Modifier.align(Alignment.CenterEnd)) {
-                        scope.launch { pager.animateScrollToPage(at + 1) }
-                    }
-                }
-            }
             if (bars && current != null) {
                 Row(
                     Modifier
@@ -1059,14 +1040,6 @@ private fun ViewerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, 
     }
 }
 
-@Composable
-private fun ViewerArrow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
-    Box(
-        modifier.padding(8.dp).size(42.dp).clip(CircleShape).background(Color(0x66000000)).clickable { onClick() },
-        contentAlignment = Alignment.Center,
-    ) { Icon(icon, contentDescription = label, tint = Color.White) }
-}
-
 /**
  * The preview at once, the full photo over it as soon as it arrives.
  * Pinch to zoom (from normal size too), double-tap to zoom in or out,
@@ -1129,25 +1102,99 @@ private fun VideoPoster(item: GalleryItem) {
     }
 }
 
-/** Android's own player, streaming from the link; the controls appear on a tap. */
+/**
+ * A video as a phone gallery plays it: it starts at once and plays again
+ * when it ends; a tap anywhere pauses or plays it; the bar at the bottom
+ * shows where it is and can be dragged. No system controls, because they
+ * take the swipe, and a swipe here means the next video.
+ */
 @Composable
-private fun VideoPlayer(item: GalleryItem, onEnded: () -> Unit) {
+private fun VideoPlayer(item: GalleryItem) {
+    var view by remember(item.id) { mutableStateOf<VideoView?>(null) }
+    var playing by remember(item.id) { mutableStateOf(true) }
+    var position by remember(item.id) { mutableStateOf(0) }
+    var duration by remember(item.id) { mutableStateOf(0) }
+    var dragging by remember(item.id) { mutableStateOf<Float?>(null) }
+
+    // Where it is, a few times a second (VideoView does not report it).
+    LaunchedEffect(view) {
+        val v = view ?: return@LaunchedEffect
+        while (true) {
+            if (dragging == null) {
+                position = v.currentPosition
+                if (v.duration > 0) duration = v.duration
+                playing = v.isPlaying
+            }
+            delay(250)
+        }
+    }
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { ctx ->
                 VideoView(ctx).apply {
-                    val controls = MediaController(ctx)
-                    controls.setAnchorView(this)
-                    setMediaController(controls)
                     setVideoURI(Uri.parse(item.url))
-                    setOnPreparedListener { player -> player.isLooping = false; start(); controls.show(2500) }
-                    setOnCompletionListener { onEnded() }
+                    setOnPreparedListener { player -> player.isLooping = true; start() }
+                    view = this
                 }
             },
             onRelease = { it.stopPlayback() },
             modifier = Modifier.fillMaxWidth(),
         )
+        // Over the video: a tap pauses or plays; a drag is left to the pager.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(item.id) {
+                    detectTapGestures(onTap = {
+                        val v = view ?: return@detectTapGestures
+                        if (v.isPlaying) v.pause() else v.start()
+                        playing = v.isPlaying
+                    })
+                },
+        )
+        if (!playing) {
+            Box(
+                Modifier.size(68.dp).clip(CircleShape).background(Color(0x80000000)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Filled.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(38.dp)) }
+        }
+        Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(start = 16.dp, end = 16.dp, bottom = 76.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(clock(dragging?.let { (it * duration).toInt() } ?: position), color = Color.White, style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = dragging ?: if (duration > 0) position.toFloat() / duration else 0f,
+                onValueChange = { dragging = it },
+                onValueChangeFinished = {
+                    val to = dragging
+                    if (to != null && duration > 0) {
+                        view?.seekTo((to * duration).toInt())
+                        position = (to * duration).toInt()
+                    }
+                    dragging = null
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                ),
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+            )
+            Text(clock(duration), color = Color.White, style = MaterialTheme.typography.bodySmall)
+        }
     }
+}
+
+/** 83000 ms → "1:23". */
+private fun clock(ms: Int): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return "${s / 60}:" + (s % 60).toString().padStart(2, '0')
 }
 
 private fun sizeText(bytes: Long): String {
